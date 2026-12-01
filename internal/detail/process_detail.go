@@ -73,6 +73,9 @@ type ProcessDetail struct {
 
 // BuildProcessDetail combines a process snapshot with current ports and recent logs.
 func BuildProcessDetail(snapshot ProcessSnapshot, ports []portscanner.Info, logs []config.OperationLog, portsError string, logsError string) ProcessDetail {
+	if logs == nil {
+		logs = []config.OperationLog{}
+	}
 	return ProcessDetail{
 		CreatedAt:           snapshot.CreatedAt,
 		PID:                 snapshot.PID,
@@ -86,7 +89,7 @@ func BuildProcessDetail(snapshot ProcessSnapshot, ports []portscanner.Info, logs
 		MemoryBytes:         snapshot.MemoryBytes,
 		IsProtected:         snapshot.IsProtected,
 		IsDeveloperRelated:  IsDeveloperRelated(snapshot),
-		Ports:               relatedPorts(snapshot.PID, ports),
+		Ports:               relatedPorts(snapshot.PID, snapshot.CreatedAt, ports),
 		PortsError:          strings.TrimSpace(portsError),
 		RecentLogs:          logs,
 		LogsError:           strings.TrimSpace(logsError),
@@ -110,12 +113,12 @@ func IsDeveloperRelated(snapshot ProcessSnapshot) bool {
 	return false
 }
 
-func relatedPorts(pid int32, ports []portscanner.Info) []ProcessPort {
+func relatedPorts(pid int32, createdAt int64, ports []portscanner.Info) []ProcessPort {
 	related := make([]ProcessPort, 0)
 	seen := make(map[ProcessPort]struct{})
 
 	for _, port := range ports {
-		if port.PID != pid || port.Port <= 0 {
+		if createdAt <= 0 || port.PID != pid || port.CreatedAt != createdAt || port.Port <= 0 {
 			continue
 		}
 

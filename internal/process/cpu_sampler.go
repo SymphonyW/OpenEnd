@@ -16,6 +16,7 @@ type processCPUSampler struct {
 }
 
 type processCPUSample struct {
+	createdAt       int64
 	totalCPUSeconds float64
 	sampledAt       time.Time
 }
@@ -31,8 +32,8 @@ func newProcessCPUSampler(logicalCPUs int) *processCPUSampler {
 	}
 }
 
-func (sampler *processCPUSampler) Percent(pid int32, totalCPUSeconds float64, sampledAt time.Time) float64 {
-	if sampler == nil || pid <= 0 || sampledAt.IsZero() || invalidCPUValue(totalCPUSeconds) {
+func (sampler *processCPUSampler) Percent(pid int32, createdAt int64, totalCPUSeconds float64, sampledAt time.Time) float64 {
+	if sampler == nil || pid <= 0 || createdAt <= 0 || sampledAt.IsZero() || invalidCPUValue(totalCPUSeconds) {
 		return 0
 	}
 
@@ -41,11 +42,12 @@ func (sampler *processCPUSampler) Percent(pid int32, totalCPUSeconds float64, sa
 
 	previous, hasPrevious := sampler.previous[pid]
 	sampler.previous[pid] = processCPUSample{
+		createdAt:       createdAt,
 		totalCPUSeconds: totalCPUSeconds,
 		sampledAt:       sampledAt,
 	}
 
-	if !hasPrevious {
+	if !hasPrevious || previous.createdAt != createdAt {
 		return 0
 	}
 

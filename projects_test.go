@@ -43,13 +43,16 @@ func TestProjectAssignmentLifecycle(t *testing.T) {
 	if got := ownProjectProcess(t, app); got.ProjectPath != path || got.ProjectReason != "manual" {
 		t.Fatalf("manual assignment = %q (%s)", got.ProjectPath, got.ProjectReason)
 	}
-	if got := ownProjectProcess(t, NewApp()); got.ProjectPath == path {
+	temporary := NewApp()
+	t.Cleanup(temporary.closeConfigStore)
+	if got := ownProjectProcess(t, temporary); got.ProjectPath == path {
 		t.Fatal("temporary assignment persisted across app instances")
 	}
 	if err := app.SetProcessProject(int(self.PID), self.CreatedAt, path, true, false); err != nil {
 		t.Fatal(err)
 	}
 	restarted := NewApp()
+	t.Cleanup(restarted.closeConfigStore)
 	if got := ownProjectProcess(t, restarted); got.ProjectPath != path || got.ProjectReason != "rule" {
 		t.Fatalf("saved assignment = %q (%s)", got.ProjectPath, got.ProjectReason)
 	}

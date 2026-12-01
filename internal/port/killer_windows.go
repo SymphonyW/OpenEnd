@@ -4,12 +4,14 @@ package port
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	processscanner "openend/internal/process"
 
 	gopsnet "github.com/shirou/gopsutil/v3/net"
+	"golang.org/x/sys/windows"
 )
 
 type portKillOperations interface {
@@ -24,7 +26,7 @@ type gopsutilPortKillOperations struct {
 }
 
 func (gopsutilPortKillOperations) connectionsWithContext(ctx context.Context, protocol string) ([]gopsnet.ConnectionStat, error) {
-	return gopsnet.ConnectionsWithContext(ctx, protocol)
+	return readConnections(ctx, protocol)
 }
 
 func (ops gopsutilPortKillOperations) killProcessByPID(ctx context.Context, pid int) processscanner.OperationResult {
@@ -57,7 +59,10 @@ func killProcessByPort(ctx context.Context, port int, protocol string, ops portK
 		ctx = context.Background()
 	}
 
-	result := processscanner.OperationResult{PID: 0}
+	result := processscanner.OperationResult{}
+	if len(expectedPID) > 0 {
+		result.PID = expectedPID[0]
+	}
 	if err := ctx.Err(); err != nil {
 		result.Message = fmt.Sprintf("Unable to end process occupying port %d/%s: %v", port, strings.ToUpper(strings.TrimSpace(protocol)), err)
 		return result
@@ -75,7 +80,10 @@ func killProcessByPort(ctx context.Context, port int, protocol string, ops portK
 
 	connections, err := ops.connectionsWithContext(ctx, protocolKey)
 	if err != nil {
-		result.Message = fmt.Sprintf("Unable to inspect %s port %d ownership: %v", protocolLabel, port, err)
+		result.Message = fmt.Sprintf("Unable to verify %s port %d ownership: %v. Refresh and try again.", protocolLabel, port, err)
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			result.Code = "permission_denied"
+		}
 		return result
 	}
 

@@ -329,6 +329,97 @@ export namespace main {
 
 export namespace network {
 	
+	export class GroupRow {
+	    downloadBytes: number;
+	    uploadBytes: number;
+	    localDownloadBytes: number;
+	    localUploadBytes: number;
+	    downloadRate: number;
+	    uploadRate: number;
+	    id: number;
+	    pid: number;
+	    exited: boolean;
+	    name: string;
+	    path: string;
+	    commandLine: string;
+	    iconDataURL: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new GroupRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.downloadBytes = source["downloadBytes"];
+	        this.uploadBytes = source["uploadBytes"];
+	        this.localDownloadBytes = source["localDownloadBytes"];
+	        this.localUploadBytes = source["localUploadBytes"];
+	        this.downloadRate = source["downloadRate"];
+	        this.uploadRate = source["uploadRate"];
+	        this.id = source["id"];
+	        this.pid = source["pid"];
+	        this.exited = source["exited"];
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.commandLine = source["commandLine"];
+	        this.iconDataURL = source["iconDataURL"];
+	    }
+	}
+	export class Group {
+	    downloadBytes: number;
+	    uploadBytes: number;
+	    localDownloadBytes: number;
+	    localUploadBytes: number;
+	    downloadRate: number;
+	    uploadRate: number;
+	    key: string;
+	    kind: string;
+	    name: string;
+	    path: string;
+	    iconDataURL: string;
+	    processCount: number;
+	    rows: GroupRow[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Group(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.downloadBytes = source["downloadBytes"];
+	        this.uploadBytes = source["uploadBytes"];
+	        this.localDownloadBytes = source["localDownloadBytes"];
+	        this.localUploadBytes = source["localUploadBytes"];
+	        this.downloadRate = source["downloadRate"];
+	        this.uploadRate = source["uploadRate"];
+	        this.key = source["key"];
+	        this.kind = source["kind"];
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.iconDataURL = source["iconDataURL"];
+	        this.processCount = source["processCount"];
+	        this.rows = this.convertValues(source["rows"], GroupRow);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
 	export class Row {
 	    parentPID: number;
 	    workingDirectory: string;
@@ -453,6 +544,68 @@ export namespace network {
 	        this.attributionError = source["attributionError"];
 	        this.processes = this.convertValues(source["processes"], Row);
 	        this.history = this.convertValues(source["history"], Sample);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class View {
+	    downloadBytes: number;
+	    uploadBytes: number;
+	    localDownloadBytes: number;
+	    localUploadBytes: number;
+	    downloadRate: number;
+	    uploadRate: number;
+	    state: string;
+	    error: string;
+	    startedAt: number;
+	    updatedAt: number;
+	    eventsLost: number;
+	    buffersLost: number;
+	    unparsedEvents: number;
+	    attributionError: string;
+	    processes: Row[];
+	    history: Sample[];
+	    groups: Group[];
+	
+	    static createFrom(source: any = {}) {
+	        return new View(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.downloadBytes = source["downloadBytes"];
+	        this.uploadBytes = source["uploadBytes"];
+	        this.localDownloadBytes = source["localDownloadBytes"];
+	        this.localUploadBytes = source["localUploadBytes"];
+	        this.downloadRate = source["downloadRate"];
+	        this.uploadRate = source["uploadRate"];
+	        this.state = source["state"];
+	        this.error = source["error"];
+	        this.startedAt = source["startedAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.eventsLost = source["eventsLost"];
+	        this.buffersLost = source["buffersLost"];
+	        this.unparsedEvents = source["unparsedEvents"];
+	        this.attributionError = source["attributionError"];
+	        this.processes = this.convertValues(source["processes"], Row);
+	        this.history = this.convertValues(source["history"], Sample);
+	        this.groups = this.convertValues(source["groups"], Group);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

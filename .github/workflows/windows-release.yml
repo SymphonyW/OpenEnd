@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 env:
@@ -12,7 +15,7 @@ env:
 
 jobs:
   build-windows:
-    name: Build Windows unsigned package
+    name: Test and build Windows
     runs-on: windows-latest
 
     steps:
@@ -34,12 +37,27 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: frontend
-        run: npm install
+        run: npm ci
+
+      - name: Test frontend and build embedded assets
+        working-directory: frontend
+        run: |
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+
+      - name: Test Go backend
+        run: go test ./...
+
+      - name: Test release helper
+        run: node --test scripts/update-readme-download.test.cjs
 
       - name: Install Wails CLI
+        if: github.event_name != 'pull_request'
         run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
 
       - name: Install NSIS
+        if: github.event_name != 'pull_request'
         shell: powershell
         run: |
           choco install nsis -y --no-progress
@@ -52,6 +70,7 @@ jobs:
           & $makensis /VERSION
 
       - name: Verify toolchain
+        if: github.event_name != 'pull_request'
         shell: powershell
         run: |
           go version
@@ -61,10 +80,12 @@ jobs:
           makensis /VERSION
 
       - name: Build Windows installer
+        if: github.event_name != 'pull_request'
         shell: powershell
         run: .\scripts\package-windows.ps1
 
       - name: Upload Windows artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: dev-resource-manager-windows-unsigned

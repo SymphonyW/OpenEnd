@@ -1,5 +1,6 @@
 import type {CleanupCandidate, CleanupRuleMatch} from '../types/cleanup';
 import type {PortInfo} from '../types/ports';
+import {processIdentity} from './processes';
 import type {ProcessInfo} from '../types/processes';
 import type {CleanupPortRange, CleanupRule} from '../types/settings';
 
@@ -8,13 +9,13 @@ export function buildCleanupCandidates(
     ports: PortInfo[],
     rules: CleanupRule[],
 ): CleanupCandidate[] {
-    const portsByPID = buildPortsByPID(ports);
+    const portsByProcess = buildPortsByProcess(ports);
     const enabledRules = rules.filter((rule) => rule.enabled);
 
     return processes
-        .filter((process) => !process.isProtected)
+        .filter((process) => !process.isProtected && process.createdAt > 0)
         .map((process) => {
-            const processPorts = portsByPID.get(process.pid) ?? [];
+            const processPorts = portsByProcess.get(processIdentity(process)) ?? [];
             const matchedRules = matchCleanupRules(process, processPorts, enabledRules);
             if (matchedRules.length === 0) {
                 return null;
@@ -40,21 +41,22 @@ export function formatCleanupRuleReasons(candidate: CleanupCandidate): string {
         .join(' | ');
 }
 
-function buildPortsByPID(ports: PortInfo[]): Map<number, number[]> {
-    const portsByPID = new Map<number, Set<number>>();
+function buildPortsByProcess(ports: PortInfo[]): Map<string, number[]> {
+    const portsByProcess = new Map<string, Set<number>>();
 
     for (const port of ports) {
-        if (port.pid <= 0 || port.port <= 0 || port.isProtected) {
+        if (port.pid <= 0 || port.createdAt <= 0 || port.port <= 0 || port.isProtected) {
             continue;
         }
 
-        const pidPorts = portsByPID.get(port.pid) ?? new Set<number>();
+        const identity = processIdentity(port);
+        const pidPorts = portsByProcess.get(identity) ?? new Set<number>();
         pidPorts.add(port.port);
-        portsByPID.set(port.pid, pidPorts);
+        portsByProcess.set(identity, pidPorts);
     }
 
     return new Map(
-        Array.from(portsByPID.entries()).map(([pid, pidPorts]) => [
+        Array.from(portsByProcess.entries()).map(([pid, pidPorts]) => [
             pid,
             Array.from(pidPorts).sort((left, right) => left - right),
         ]),

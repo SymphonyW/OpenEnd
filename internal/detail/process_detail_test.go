@@ -11,6 +11,7 @@ func TestBuildProcessDetailAggregatesPortsLogsAndAccessWarnings(t *testing.T) {
 	detail := BuildProcessDetail(
 		ProcessSnapshot{
 			PID:                 100,
+			CreatedAt:           1000,
 			ProcessName:         "node.exe",
 			IconDataURL:         "data:image/png;base64,node-icon",
 			ExecutablePathError: "Unable to read executable path. Try running as administrator.",
@@ -21,8 +22,9 @@ func TestBuildProcessDetailAggregatesPortsLogsAndAccessWarnings(t *testing.T) {
 		},
 		[]portscanner.Info{
 			{Port: 5432, Protocol: "TCP", Status: "LISTEN", PID: 200, ProcessName: "postgres.exe"},
-			{Port: 3000, Protocol: "TCP", Status: "LISTEN", PID: 100, ProcessName: "node.exe"},
-			{Port: 5173, Protocol: "TCP", Status: "LISTEN", PID: 100, ProcessName: "node.exe"},
+			{Port: 3000, Protocol: "TCP", Status: "LISTEN", PID: 100, CreatedAt: 1000, ProcessName: "node.exe"},
+			{Port: 5173, Protocol: "TCP", Status: "LISTEN", PID: 100, CreatedAt: 1000, ProcessName: "node.exe"},
+			{Port: 5000, Protocol: "TCP", Status: "LISTEN", PID: 100, CreatedAt: 950, ProcessName: "previous.exe"},
 		},
 		[]config.OperationLog{
 			{ID: 7, Action: "kill_process_by_pid", PID: 100, ProcessName: "node.exe", Result: "failure"},
@@ -74,6 +76,9 @@ func TestBuildProcessDetailDetectsDeveloperRelatedProcessesFromCommandLine(t *te
 		"",
 	)
 
+	if detail.RecentLogs == nil {
+		t.Fatal("detail requires an empty log array when logs are unavailable")
+	}
 	if !detail.IsDeveloperRelated {
 		t.Fatalf("expected uvicorn command line to mark process as developer-related")
 	}

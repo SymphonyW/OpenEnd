@@ -112,8 +112,10 @@ func BenchmarkMonitorSnapshots(b *testing.B) {
 	}
 	for _, mode := range []struct {
 		name string
-		read func() Snapshot
-	}{{"full", m.Snapshot}, {"summary", m.Summary}} {
+		read func() any
+	}{{"full", func() any { return m.Snapshot() }},
+		{"summary", func() any { return m.Summary() }},
+		{"groups", func() any { return m.View("", nil) }}} {
 		b.Run(mode.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
@@ -230,5 +232,36 @@ func TestShortLivedProcessRetainsCapturedCommandAndAttribution(t *testing.T) {
 	})
 	if m.Snapshot().Processes[0].ProjectPath != `D:\repo` {
 		t.Fatal("exited process lost its confirmed ownership")
+	}
+}
+
+func TestNetworkViewSummarizesCollapsedGroupsAndSearchesArchivedRows(t *testing.T) {
+	m := New()
+	for pid := int32(10); pid <= 13; pid++ {
+		m.processEvent(pid, 0, 1000, true, false, "node.exe", "node server.js")
+		m.traffic(pid, 1200, 256, false, false)
+	}
+	m.current[10].ProjectPath = "D:\\repo"
+	m.current[10].CommandLine = "node --match-this"
+	m.processEvent(10, 0, 1500, false, false, "", "")
+	m.current[11].ProjectPath = "d:/repo"
+	m.current[12].ApplicationPath = "D:\\repo"
+	m.current[13].ProjectPath = "D:\\other\\repo"
+	view := m.View("", nil)
+	if len(view.Groups) != 3 || len(view.Processes) != 0 || view.DownloadBytes != 1024 {
+		t.Fatalf("collapsed view: %+v", view)
+	}
+	for _, group := range view.Groups {
+		if len(group.Rows) != 0 {
+			t.Fatalf("collapsed group includes process rows: %+v", group)
+		}
+	}
+	view = m.View("MATCH-THIS", []string{"d:/repo"})
+	if len(view.Groups) != 1 {
+		t.Fatalf("expected one matching group: %+v", view.Groups)
+	}
+	group := view.Groups[0]
+	if group.DownloadBytes != 512 || group.ProcessCount != 2 || len(group.Rows) != 2 || !group.Rows[0].Exited {
+		t.Fatalf("expected archived and running rows with their group totals: %+v", group)
 	}
 }

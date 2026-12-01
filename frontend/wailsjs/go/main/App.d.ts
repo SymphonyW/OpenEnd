@@ -27,11 +27,13 @@ export function GetNetworkSnapshot():Promise<network.Snapshot>;
 
 export function GetNetworkSummary():Promise<network.Snapshot>;
 
+export function GetNetworkView(arg1:string,arg2:Array<string>):Promise<network.View>;
+
 export function GetOperationLogs():Promise<Array<config.OperationLog>>;
 
 export function GetPortList():Promise<Array<port.Info>>;
 
-export function GetProcessDetail(arg1:number):Promise<detail.ProcessDetail>;
+export function GetProcessDetail(arg1:number,arg2:number):Promise<detail.ProcessDetail>;
 
 export function GetProcessList():Promise<Array<process.Info>>;
 

@@ -53,6 +53,13 @@ const rules: CleanupRule[] = [
 ];
 
 describe('buildCleanupCandidates', () => {
+    it('ignores a port from a previous process with the same PID', () => {
+        const process = {...baseProcess, pid: 100, createdAt: 2000, name: 'other.exe'};
+        const port: PortInfo = {port: 3000, protocol: 'TCP', status: 'LISTEN', pid: 100, createdAt: 1000,
+            processName: 'node.exe', processPath: '', isProtected: false};
+        expect(buildCleanupCandidates([process], [port], rules)).toEqual([]);
+    });
+
     it('matches enabled cleanup rules by process name command keyword port and port range', () => {
         const processes: ProcessInfo[] = [
             {

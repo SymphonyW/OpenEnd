@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -16,6 +17,15 @@ import (
 	gopsprocess "github.com/shirou/gopsutil/v3/process"
 	"golang.org/x/sys/windows"
 )
+
+type processMetadata struct {
+	createdAt  int64
+	readAt     time.Time
+	path, user string
+}
+
+var processScanMu sync.Mutex
+var processMetadataByPID = make(map[int32]processMetadata)
 
 // List scans Windows processes and returns a best-effort snapshot.
 func List(ctx context.Context) ([]Info, error) {
@@ -39,33 +49,35 @@ func ListWithProtector(ctx context.Context, protector Protector) ([]Info, error)
 		protector = config.DefaultProtectionRules()
 	}
 
+	processScanMu.Lock()
+	defer processScanMu.Unlock()
+
 	pids, err := gopsprocess.PidsWithContext(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("scan Windows process ids: %w", err)
 	}
 
 	processes := make([]Info, 0, len(pids))
-	parents := parentProcessIDs()
+	entries := processEntries()
 	seenPIDs := make(map[int32]struct{}, len(pids))
-	sampledAt := time.Now()
 	for _, pid := range pids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		process, err := gopsprocess.NewProcessWithContext(ctx, pid)
 		if err != nil {
 			continue
 		}
 
-		info := Info{PID: pid, ParentPID: parents[pid]}
+		entry := entries[pid]
+		info := Info{PID: pid, ParentPID: int32(entry.ParentProcessID), Name: windows.UTF16ToString(entry.ExeFile[:])}
 		info.CreatedAt, _ = process.CreateTimeWithContext(ctx)
 		seenPIDs[pid] = struct{}{}
 
-		if name, err := process.NameWithContext(ctx); err == nil {
-			info.Name = strings.TrimSpace(name)
-		}
-		if path, err := process.ExeWithContext(ctx); err == nil {
-			info.Path = strings.TrimSpace(path)
-			if info.Name == "" {
-				info.Name = filepath.Base(path)
-			}
+		metadata := readProcessMetadata(ctx, process, info.CreatedAt)
+		info.Path, info.User = metadata.path, metadata.user
+		if info.Path != "" {
+			info.Name = filepath.Base(info.Path)
 			info.IconDataURL = IconDataURLForPath(info.Path)
 		}
 		if memory, err := process.MemoryInfoWithContext(ctx); err == nil && memory != nil {
@@ -81,17 +93,19 @@ func ListWithProtector(ctx context.Context, protector Protector) ([]Info, error)
 		} else {
 			info.WorkingDirectoryError = "Working directory unavailable or access denied."
 		}
-		if user, err := process.UsernameWithContext(ctx); err == nil {
-			info.User = strings.TrimSpace(user)
-		}
 		if cpuTimes, err := process.TimesWithContext(ctx); err == nil && cpuTimes != nil {
-			info.CPUPercent = defaultCPUSampler.Percent(pid, cpuTimes.Total(), sampledAt)
+			info.CPUPercent = defaultCPUSampler.Percent(pid, info.CreatedAt, cpuTimes.Total(), time.Now())
 		}
 
 		info.IsProtected = protector.IsProtectedName(info.Name)
 		processes = append(processes, info)
 	}
 	defaultCPUSampler.Prune(seenPIDs)
+	for pid := range processMetadataByPID {
+		if _, ok := seenPIDs[pid]; !ok {
+			delete(processMetadataByPID, pid)
+		}
+	}
 
 	sort.Slice(processes, func(i, j int) bool {
 		return processes[i].PID < processes[j].PID
@@ -105,16 +119,33 @@ func ListWithProtector(ctx context.Context, protector Protector) ([]Info, error)
 }
 
 // Read the process tree once rather than taking a new system snapshot per PID.
-func parentProcessIDs() map[int32]int32 {
-	parents := make(map[int32]int32)
+func processEntries() map[int32]windows.ProcessEntry32 {
+	entries := make(map[int32]windows.ProcessEntry32)
 	handle, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
-		return parents
+		return entries
 	}
 	defer windows.CloseHandle(handle)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err := windows.Process32First(handle, &entry); err == nil; err = windows.Process32Next(handle, &entry) {
-		parents[int32(entry.ProcessID)] = int32(entry.ParentProcessID)
+		entries[int32(entry.ProcessID)] = entry
 	}
-	return parents
+	return entries
+}
+
+func readProcessMetadata(ctx context.Context, process *gopsprocess.Process, createdAt int64) processMetadata {
+	metadata := processMetadataByPID[process.Pid]
+	if createdAt > 0 && metadata.createdAt == createdAt && time.Since(metadata.readAt) < 30*time.Second {
+		return metadata
+	}
+	metadata = processMetadata{createdAt: createdAt, readAt: time.Now()}
+	path, _ := process.ExeWithContext(ctx)
+	user, _ := process.UsernameWithContext(ctx)
+	metadata.path, metadata.user = strings.TrimSpace(path), strings.TrimSpace(user)
+	if createdAt > 0 {
+		processMetadataByPID[process.Pid] = metadata
+	} else {
+		delete(processMetadataByPID, process.Pid)
+	}
+	return metadata
 }

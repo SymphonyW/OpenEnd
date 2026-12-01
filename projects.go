@@ -7,17 +7,15 @@ import (
 	"path/filepath"
 	"strings"
 
-	"openend/internal/config"
 	"openend/internal/process"
 	"openend/internal/project"
 )
 
 func (a *App) assignProjects(ctx context.Context, processes []process.Info) ([]process.Info, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 	rules, err := store.GetProjectRules(ctx)
 	if err != nil {
 		return nil, err
@@ -48,7 +46,7 @@ func (a *App) SetProcessProject(pid int, createdAt int64, projectPath string, re
 	if pid <= 0 || createdAt <= 0 {
 		return fmt.Errorf("process identity is unavailable; refresh and try again")
 	}
-	processes, err := a.GetProcessList()
+	processes, err := a.scanProcesses()
 	if err != nil {
 		return err
 	}
@@ -73,11 +71,10 @@ func (a *App) SetProcessProject(pid int, createdAt int64, projectPath string, re
 		}
 	}
 	if remember || reset {
-		store, err := config.NewDefaultStore()
+		store, err := a.configStore()
 		if err != nil {
 			return err
 		}
-		defer store.Close()
 		if reset {
 			err = store.ResetProjectRules(a.appContext(), target.WorkingDirectory)
 		} else {
@@ -92,7 +89,6 @@ func (a *App) SetProcessProject(pid int, createdAt int64, projectPath string, re
 		}
 	}
 	a.projectMu.Lock()
-	defer a.projectMu.Unlock()
 	if a.projectOverrides == nil {
 		a.projectOverrides = make(map[project.Identity]string)
 	}
@@ -101,5 +97,7 @@ func (a *App) SetProcessProject(pid int, createdAt int64, projectPath string, re
 	} else {
 		a.projectOverrides[project.Key(*target)] = projectPath
 	}
+	a.projectMu.Unlock()
+	a.processList.invalidate()
 	return nil
 }

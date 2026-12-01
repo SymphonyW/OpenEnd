@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {KeyboardEvent, MouseEvent} from 'react';
 import ProcessNameCell from '../components/ProcessNameCell';
 import ScrollableDataTable from '../components/ScrollableDataTable';
@@ -9,7 +9,7 @@ import {operationText, operationVariant, type OperationVariant} from '../service
 import {useSequentialAutoRefresh} from '../hooks/useSequentialAutoRefresh';
 import {formatMemorySize, formatPercent, isHighMemoryUsage} from '../services/systemResources';
 import {isCommonDevelopmentPort, loadPortList} from '../services/ports';
-import {killProcessByPID, loadProcessDetail, loadProcessList} from '../services/processes';
+import {killProcessByPID, loadProcessDetail, loadProcessList, processIdentity} from '../services/processes';
 import type {Translator} from '../services/i18n';
 import type {PageDefinition} from '../types/navigation';
 import type {PortInfo} from '../types/ports';
@@ -52,7 +52,8 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
     const [operationStatus, setOperationStatus] = useState<OperationVariant>('success');
     const [operationMessage, setOperationMessage] = useState('');
     const [processToKill, setProcessToKill] = useState<KillTarget | null>(null);
-    const [selectedDetailPID, setSelectedDetailPID] = useState<number | null>(null);
+    const [selectedDetail, setSelectedDetail] = useState<string | null>(null);
+    const detailRequest = useRef(0);
     const [processDetail, setProcessDetail] = useState<ProcessDetail | null>(null);
     const [isDetailLoading, setIsDetailLoading] = useState(false);
     const [detailErrorMessage, setDetailErrorMessage] = useState('');
@@ -86,37 +87,42 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
 
     useSequentialAutoRefresh(loadProcesses, processRefreshIntervalMs, {refreshEvent: projectsChangedEvent});
 
-    const loadDetail = useCallback(async (pid: number) => {
+    const loadDetail = useCallback(async (process: ProcessInfo) => {
+        const request = ++detailRequest.current;
         setIsDetailLoading(true);
         setDetailErrorMessage('');
 
         try {
-            const detail = await loadProcessDetail(pid);
+            const detail = await loadProcessDetail(process.pid, process.createdAt);
+            if (request !== detailRequest.current) return;
+            if (processIdentity(detail) !== processIdentity(process)) throw new Error('Process identity changed');
             setProcessDetail(detail);
         } catch {
+            if (request !== detailRequest.current) return;
             setProcessDetail(null);
             setDetailErrorMessage(t('detail.process.error'));
         } finally {
-            setIsDetailLoading(false);
+            if (request === detailRequest.current) setIsDetailLoading(false);
         }
     }, [t]);
 
     const openProcessDetail = (process: ProcessInfo) => {
         setOperationMessage('');
         setContextMenu(null);
-        setSelectedDetailPID(process.pid);
+        setSelectedDetail(processIdentity(process));
         setProcessDetail(null);
-        void loadDetail(process.pid);
+        void loadDetail(process);
     };
 
     const closeProcessDetail = () => {
-        setSelectedDetailPID(null);
+        detailRequest.current++;
+        setSelectedDetail(null);
         setProcessDetail(null);
         setDetailErrorMessage('');
     };
 
     const openKillConfirmation = (target: KillTarget) => {
-        if (target.isProtected) {
+        if (target.isProtected || !target.createdAt) {
             return;
         }
 
@@ -227,7 +233,7 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
             if (result.code === 'identity_changed') { await loadProcesses(false); closeProcessDetail(); }
             if (result.success) {
                 await loadProcesses(false);
-                if (selectedDetailPID === target.pid) {
+                if (selectedDetail === processIdentity(target)) {
                     closeProcessDetail();
                 }
             }
@@ -267,7 +273,7 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
     const rows = projectRows(projectGroups, visibleProcesses, projectView);
     const selectedProjectProcess = processes.find(process => process.pid === processDetail?.pid && process.createdAt === processDetail?.createdAt);
 
-    const portsByPID = useMemo(() => groupPortsByPID(processPorts), [processPorts]);
+    const portsByProcess = useMemo(() => groupPortsByProcess(processPorts), [processPorts]);
     const isFiltered = nameSearch.trim() !== '' || pidSearch.trim() !== '' || projectView.filter !== '*';
     const emptyMessage = isFiltered ? t('processes.emptyFiltered') : t('processes.empty');
 
@@ -326,8 +332,8 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
                 <StatusMessage variant="empty">{emptyMessage}</StatusMessage>
             )}
 
-            {(visibleProcesses.length > 0 || selectedDetailPID !== null) && (
-                <div className={selectedDetailPID !== null ? 'process-detail-layout has-detail' : 'process-detail-layout'}>
+            {(visibleProcesses.length > 0 || selectedDetail !== null) && (
+                <div className={selectedDetail !== null ? 'process-detail-layout has-detail' : 'process-detail-layout'}>
                     <ScrollableDataTable
                         className="compact-table-wrap"
                         scrollbarLabel={`${t('table.processList')} horizontal scroll`}
@@ -352,8 +358,8 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
                                     const process = entry.row;
                                     const commandLine = process.commandLine || t('common.unavailable');
                                     const path = process.path || t('common.unavailable');
-                                    const isSelected = selectedDetailPID === process.pid || contextMenu?.process.pid === process.pid;
-                                    const ownedPorts = (portsByPID.get(process.pid) ?? []).filter(port => port.createdAt === process.createdAt);
+                                    const isSelected = selectedDetail === processIdentity(process) || (!!contextMenu && processIdentity(contextMenu.process) === processIdentity(process));
+                                    const ownedPorts = portsByProcess.get(processIdentity(process)) ?? [];
 
                                     return (
                                         <tr
@@ -397,7 +403,7 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
                         </table>
                     </ScrollableDataTable>
 
-                    {selectedDetailPID !== null && (
+                    {selectedDetail !== null && (
                     <aside
                         aria-label={t('detail.process.aria')}
                         className="process-detail-drawer"
@@ -408,12 +414,12 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
                                 <p className="detail-drawer-kicker">{t('detail.process.aria')}</p>
                                 <h2>{processDetail?.processName ? `${processDetail.processName} PID ${processDetail.pid}` : t('detail.process.aria')}</h2>
                             </div>
-                            {selectedDetailPID !== null && (
+                            {selectedDetail !== null && (
                                 <div className="detail-header-actions">
                                     <button
                                         className="danger-button"
                                         type="button"
-                                        disabled={!processDetail || processDetail.isProtected || isKilling}
+                                        disabled={!processDetail?.createdAt || processDetail.isProtected || isKilling}
                                         onClick={() => {
                                             if (processDetail) {
                                                 openDetailKillConfirmation(processDetail);
@@ -558,7 +564,7 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
                         className="danger-menu-item"
                         role="menuitem"
                         type="button"
-                        disabled={contextMenu.process.isProtected || isKilling}
+                        disabled={!contextMenu.process.createdAt || contextMenu.process.isProtected || isKilling}
                         onClick={() => openRowKillConfirmation(contextMenu.process)}
                     >
                         {t('terminate.process')}
@@ -629,19 +635,19 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
     );
 }
 
-function groupPortsByPID(ports: PortInfo[]): Map<number, PortInfo[]> {
-    const portsByPID = new Map<number, PortInfo[]>();
+function groupPortsByProcess(ports: PortInfo[]): Map<string, PortInfo[]> {
+    const portsByProcess = new Map<string, PortInfo[]>();
     for (const port of ports) {
-        if (port.pid <= 0) {
+        if (port.pid <= 0 || port.createdAt <= 0) {
             continue;
         }
 
-        const existingPorts = portsByPID.get(port.pid) ?? [];
+        const existingPorts = portsByProcess.get(processIdentity(port)) ?? [];
         existingPorts.push(port);
-        portsByPID.set(port.pid, existingPorts);
+        portsByProcess.set(processIdentity(port), existingPorts);
     }
 
-    return portsByPID;
+    return portsByProcess;
 }
 
 function renderProcessPorts(ports: PortInfo[], t: Translator) {

@@ -23,3 +23,14 @@ export interface NetworkSnapshot extends TrafficCounters {
     processes: NetworkProcess[];
     history: NetworkSample[];
 }
+
+export interface NetworkGroupRow extends TrafficCounters {
+    id: number; pid: number; exited: boolean; name: string; path: string; commandLine: string; iconDataURL: string;
+}
+
+export interface NetworkGroup extends TrafficCounters {
+    key: string; kind: 'project' | 'application' | 'unknown'; name: string; path: string; iconDataURL: string;
+    processCount: number; rows: NetworkGroupRow[];
+}
+
+export interface NetworkView extends NetworkSnapshot { groups: NetworkGroup[]; }

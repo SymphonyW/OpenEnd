@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {KeyboardEvent, MouseEvent} from 'react';
 import ProcessNameCell from '../components/ProcessNameCell';
 import ScrollableDataTable from '../components/ScrollableDataTable';
@@ -47,6 +47,7 @@ function PortsPage({page, t}: PortsPageProps) {
     const [operationMessage, setOperationMessage] = useState('');
     const [portToKill, setPortToKill] = useState<PortInfo | null>(null);
     const [selectedPort, setSelectedPort] = useState<PortInfo | null>(null);
+    const logRequest = useRef(0);
     const [operationLogs, setOperationLogs] = useState<OperationLog[]>([]);
     const [logsErrorMessage, setLogsErrorMessage] = useState('');
     const [contextMenu, setContextMenu] = useState<PortContextMenu | null>(null);
@@ -70,8 +71,9 @@ function PortsPage({page, t}: PortsPageProps) {
             if (related.status === 'fulfilled') { setProcesses(related.value); setRelatedUpdated(Date.now()); }
             else setErrorMessage(t('refresh.relatedError') + (relatedUpdated ? ' ' + t('dashboard.lastUpdated') + ': ' + new Date(relatedUpdated).toLocaleTimeString() : ' ' + t('common.unavailable')));
             setLastUpdated(Date.now());
-        } catch {
-            setErrorMessage(t('ports.error'));
+        } catch (error) {
+            const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+            setErrorMessage([t('ports.error'), message].filter(Boolean).join(' '));
         } finally {
             if (showLoading) {
                 setIsLoading(false);
@@ -82,15 +84,18 @@ function PortsPage({page, t}: PortsPageProps) {
     useSequentialAutoRefresh(loadPorts, portRefreshIntervalMs, {refreshEvent: projectsChangedEvent});
 
     const loadRelatedLogs = useCallback(async (port: PortInfo) => {
+        const request = ++logRequest.current;
         setLogsErrorMessage('');
 
         try {
-            setOperationLogs(await loadRecentOperationLogsForResource({
+            const logs = await loadRecentOperationLogsForResource({
                 pid: port.pid,
                 processName: port.processName,
                 ports: [port.port],
-            }));
+            });
+            if (request === logRequest.current) setOperationLogs(logs);
         } catch {
+            if (request !== logRequest.current) return;
             setOperationLogs([]);
             setLogsErrorMessage(t('logs.error'));
         }
@@ -100,17 +105,19 @@ function PortsPage({page, t}: PortsPageProps) {
         setOperationMessage('');
         setContextMenu(null);
         setSelectedPort(port);
+        setOperationLogs([]);
         void loadRelatedLogs(port);
     };
 
     const closePortDetail = () => {
+        logRequest.current++;
         setSelectedPort(null);
         setOperationLogs([]);
         setLogsErrorMessage('');
     };
 
     const openKillConfirmation = (port: PortInfo) => {
-        if (port.isProtected) {
+        if (port.isProtected || !port.createdAt) {
             return;
         }
 
@@ -412,7 +419,7 @@ function PortsPage({page, t}: PortsPageProps) {
                                 <button
                                     className="danger-button"
                                     type="button"
-                                    disabled={selectedPort.isProtected || isKilling}
+                                    disabled={!selectedPort.createdAt || selectedPort.isProtected || isKilling}
                                     onClick={() => openKillConfirmation(selectedPort)}
                                 >
                                     {t('terminate.occupancy')}
@@ -510,7 +517,7 @@ function PortsPage({page, t}: PortsPageProps) {
                         className="danger-menu-item"
                         type="button"
                         role="menuitem"
-                        disabled={contextMenu.port.isProtected || isKilling}
+                        disabled={!contextMenu.port.createdAt || contextMenu.port.isProtected || isKilling}
                         onClick={() => openKillConfirmation(contextMenu.port)}
                     >
                         {t('terminate.occupancy')}

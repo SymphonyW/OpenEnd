@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"sync"
@@ -19,7 +21,6 @@ import (
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/host"
 	"github.com/shirou/gopsutil/v3/mem"
-	"github.com/shirou/gopsutil/v3/net"
 	gopsprocess "github.com/shirou/gopsutil/v3/process"
 )
 
@@ -52,6 +53,11 @@ type App struct {
 	trayOnce         sync.Once
 	networkMonitor   *network.Monitor
 	ctx              context.Context
+	storeMu          sync.Mutex
+	store            *config.Store
+	storeClosed      bool
+	processList      listSnapshot[processscanner.Info]
+	portList         listSnapshot[portscanner.Info]
 	projectMu        sync.Mutex
 	projectOverrides map[project.Identity]string
 }
@@ -65,6 +71,9 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if _, err := a.configStore(); err != nil {
+		log.Printf("open OpenEnd configuration: %v", err)
+	}
 	a.networkMonitor = network.New()
 	a.networkMonitor.Start(ctx, a.resolveNetworkProcesses)
 }
@@ -257,19 +266,7 @@ func collectProcessCount() (int, error) {
 }
 
 func collectPortCount() (int, error) {
-	connections, err := net.Connections("inet")
-	if err != nil {
-		return 0, err
-	}
-
-	ports := make(map[uint32]struct{})
-	for _, connection := range connections {
-		if connection.Laddr.Port > 0 {
-			ports[connection.Laddr.Port] = struct{}{}
-		}
-	}
-
-	return len(ports), nil
+	return portscanner.Count(context.Background())
 }
 
 func collectUptimeSeconds() (uint64, error) {
@@ -283,6 +280,10 @@ func collectUptimeSeconds() (uint64, error) {
 
 // GetProcessList returns the current Windows process list for the frontend.
 func (a *App) GetProcessList() ([]processscanner.Info, error) {
+	return a.processList.get(a.scanProcesses)
+}
+
+func (a *App) scanProcesses() ([]processscanner.Info, error) {
 	ctx := a.appContext()
 	rules, err := a.loadProtectionRules(ctx)
 	if err != nil {
@@ -298,19 +299,22 @@ func (a *App) GetProcessList() ([]processscanner.Info, error) {
 }
 
 // GetProcessDetail returns a single process detail view with ports and recent logs.
-func (a *App) GetProcessDetail(pid int) (processdetail.ProcessDetail, error) {
+func (a *App) GetProcessDetail(pid int, createdAt int64) (processdetail.ProcessDetail, error) {
 	ctx := a.appContext()
 	rules, err := a.loadProtectionRules(ctx)
 	if err != nil {
 		return processdetail.ProcessDetail{}, err
 	}
 
-	snapshot, err := processdetail.ReadProcessSnapshot(ctx, int32(pid), rules)
+	if pid <= 0 || int64(pid) > math.MaxInt32 {
+		return processdetail.ProcessDetail{}, fmt.Errorf("invalid process ID %d", pid)
+	}
+	snapshot, err := processdetail.ReadProcessSnapshot(ctx, int32(pid), createdAt, rules)
 	if err != nil {
 		return processdetail.ProcessDetail{}, err
 	}
 
-	ports, portsError := a.processDetailPorts(ctx, rules)
+	ports, portsError := a.processDetailPorts()
 	logs, logsError := a.processDetailLogs(ctx, pid, snapshot.ProcessName)
 
 	return processdetail.BuildProcessDetail(snapshot, ports, logs, portsError, logsError), nil
@@ -318,6 +322,10 @@ func (a *App) GetProcessDetail(pid int) (processdetail.ProcessDetail, error) {
 
 // GetPortList returns the current Windows TCP/UDP port occupancy list for the frontend.
 func (a *App) GetPortList() ([]portscanner.Info, error) {
+	return a.portList.get(a.scanPorts)
+}
+
+func (a *App) scanPorts() ([]portscanner.Info, error) {
 	ctx := a.appContext()
 	rules, err := a.loadProtectionRules(ctx)
 	if err != nil {
@@ -332,8 +340,8 @@ func (a *App) GetPortList() ([]portscanner.Info, error) {
 	return ports, nil
 }
 
-func (a *App) processDetailPorts(ctx context.Context, rules config.ProtectionRules) ([]portscanner.Info, string) {
-	ports, err := portscanner.ListWithProtector(ctx, rules)
+func (a *App) processDetailPorts() ([]portscanner.Info, string) {
+	ports, err := a.GetPortList()
 	if err != nil {
 		return nil, "Unable to load occupied ports for this process: " + err.Error()
 	}
@@ -342,11 +350,10 @@ func (a *App) processDetailPorts(ctx context.Context, rules config.ProtectionRul
 }
 
 func (a *App) processDetailLogs(ctx context.Context, pid int, processName string) ([]config.OperationLog, string) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, "Unable to open operation log store: " + err.Error()
 	}
-	defer store.Close()
 
 	logs, err := store.GetRecentOperationLogsForProcess(ctx, pid, processName, processdetail.RecentLogLimit())
 	if err != nil {
@@ -370,6 +377,9 @@ func (a *App) KillProcessByPID(pid int, createdAt int64) processscanner.Operatio
 	}
 
 	result := processscanner.KillConfirmedByPIDWithProtector(ctx, pid, createdAt, rules)
+	if result.Success || result.Code == "identity_changed" {
+		a.invalidateProcessAndPortLists()
+	}
 	return a.recordOperationLog(ctx, "kill_process_by_pid", 0, result)
 }
 
@@ -386,104 +396,106 @@ func (a *App) KillProcessByPort(port int, protocol string, expectedPID int, crea
 	}
 
 	result := portscanner.KillConfirmedProcessByPortWithProtector(ctx, port, protocol, expectedPID, createdAt, rules)
+	if result.Success || result.Code == "identity_changed" {
+		a.invalidateProcessAndPortLists()
+	}
 	return a.recordOperationLog(ctx, "kill_process_by_port", port, result)
 }
 
 // GetProtectionSettings returns the built-in and user-managed protected process names.
 func (a *App) GetProtectionSettings() (config.ProtectionSettings, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return config.ProtectionSettings{}, err
 	}
-	defer store.Close()
 
 	return store.GetProtectionSettings(a.appContext())
 }
 
 // AddCustomProtectedProcessName adds a user-managed protected process name.
 func (a *App) AddCustomProtectedProcessName(name string) (config.ProtectionSettings, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return config.ProtectionSettings{}, err
 	}
-	defer store.Close()
 
-	return store.AddCustomProtectedProcessName(a.appContext(), name)
+	settings, err := store.AddCustomProtectedProcessName(a.appContext(), name)
+	if err == nil {
+		a.invalidateProcessAndPortLists()
+	}
+	return settings, err
 }
 
 // DeleteCustomProtectedProcessName removes a user-managed protected process name.
 func (a *App) DeleteCustomProtectedProcessName(name string) (config.ProtectionSettings, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return config.ProtectionSettings{}, err
 	}
-	defer store.Close()
 
-	return store.DeleteCustomProtectedProcessName(a.appContext(), name)
+	settings, err := store.DeleteCustomProtectedProcessName(a.appContext(), name)
+	if err == nil {
+		a.invalidateProcessAndPortLists()
+	}
+	return settings, err
 }
 
 // GetCleanupRules returns built-in and user-managed cleanup matching rules.
 func (a *App) GetCleanupRules() ([]config.CleanupRule, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 
 	return store.GetCleanupRules(a.appContext())
 }
 
 // AddCleanupRule adds a user-managed cleanup matching rule.
 func (a *App) AddCleanupRule(input config.CleanupRuleInput) ([]config.CleanupRule, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 
 	return store.AddCleanupRule(a.appContext(), input)
 }
 
 // SetCleanupRuleEnabled enables or disables a cleanup matching rule.
 func (a *App) SetCleanupRuleEnabled(id string, enabled bool) ([]config.CleanupRule, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 
 	return store.SetCleanupRuleEnabled(a.appContext(), id, enabled)
 }
 
 // DeleteCleanupRule removes a user-managed cleanup matching rule.
 func (a *App) DeleteCleanupRule(id string) ([]config.CleanupRule, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 
 	return store.DeleteCleanupRule(a.appContext(), id)
 }
 
 // GetOperationLogs returns persisted process operation logs ordered newest first.
 func (a *App) GetOperationLogs() ([]config.OperationLog, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 
 	return store.GetOperationLogs(a.appContext())
 }
 
 // GetRecentOperationLogsForResource returns bounded logs related to one detail target.
 func (a *App) GetRecentOperationLogsForResource(pid int, processName string, ports []int) ([]config.OperationLog, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return nil, err
 	}
-	defer store.Close()
 
 	return store.GetRecentOperationLogsForResource(a.appContext(), pid, processName, ports, processdetail.RecentLogLimit())
 }
@@ -497,11 +509,10 @@ func (a *App) appContext() context.Context {
 }
 
 func (a *App) loadProtectionRules(ctx context.Context) (config.ProtectionRules, error) {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return config.ProtectionRules{}, err
 	}
-	defer store.Close()
 
 	rules, err := store.LoadProtectionRules(ctx)
 	if err != nil {
@@ -512,11 +523,10 @@ func (a *App) loadProtectionRules(ctx context.Context) (config.ProtectionRules, 
 }
 
 func (a *App) recordOperationLog(ctx context.Context, action string, port int, result processscanner.OperationResult) processscanner.OperationResult {
-	store, err := config.NewDefaultStore()
+	store, err := a.configStore()
 	if err != nil {
 		return appendOperationLogError(result, err)
 	}
-	defer store.Close()
 
 	logResult := "failure"
 	if result.Success {
@@ -555,4 +565,31 @@ func appendOperationLogError(result processscanner.OperationResult, err error) p
 
 	result.Message = baseMessage + " " + logMessage
 	return result
+}
+
+func (a *App) configStore() (*config.Store, error) {
+	a.storeMu.Lock()
+	defer a.storeMu.Unlock()
+	if a.storeClosed {
+		return nil, errors.New("OpenEnd configuration store is closed")
+	}
+	if a.store == nil {
+		store, err := config.NewDefaultStore()
+		if err != nil {
+			return nil, err
+		}
+		a.store = store
+	}
+	return a.store, nil
+}
+
+func (a *App) closeConfigStore() {
+	a.storeMu.Lock()
+	a.storeClosed = true
+	store := a.store
+	a.store = nil
+	a.storeMu.Unlock()
+	if err := store.Close(); err != nil {
+		log.Printf("close OpenEnd configuration: %v", err)
+	}
 }

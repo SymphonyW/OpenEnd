@@ -265,7 +265,9 @@ func newTestApp(t *testing.T) *App {
 	t.Setenv("APPDATA", configDir)
 	t.Setenv("XDG_CONFIG_HOME", configDir)
 
-	return NewApp()
+	app := NewApp()
+	t.Cleanup(app.closeConfigStore)
+	return app
 }
 
 func containsAppTestString(values []string, expected string) bool {
@@ -331,4 +333,26 @@ func waitForAppTestCondition(t *testing.T, condition func() bool, message string
 	}
 
 	t.Fatal(message)
+}
+
+func TestProcessListSnapshotSharesReadsAndInvalidates(t *testing.T) {
+	var cache listSnapshot[int]
+	calls := 0
+	scan := func() ([]int, error) {
+		calls++
+		return []int{calls}, nil
+	}
+	first, err := cache.get(scan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := cache.get(scan)
+	if err != nil || len(second) != 1 || second[0] != first[0] || calls != 1 {
+		t.Fatalf("snapshot was not reused: first %v, second %v, scans %d, error %v", first, second, calls, err)
+	}
+	cache.invalidate()
+	third, err := cache.get(scan)
+	if err != nil || len(third) != 1 || third[0] != 2 || calls != 2 {
+		t.Fatalf("invalidated snapshot was reused: %v, scans %d, error %v", third, calls, err)
+	}
 }

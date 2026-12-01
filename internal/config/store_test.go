@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -464,4 +465,48 @@ func cleanupRuleExistsByName(rules []CleanupRule, name string) bool {
 	}
 
 	return false
+}
+
+func TestLegacyOperationLogMigrationPreservesSubsecondOrder(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.sqlite3")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE operation_logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		action TEXT NOT NULL, pid INTEGER NOT NULL DEFAULT 0,
+		process_name TEXT NOT NULL DEFAULT '', port INTEGER NOT NULL DEFAULT 0,
+		result TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, timestamp := range []string{
+		"2026-12-01T00:00:00.19Z",
+		"2026-12-01T00:00:00.1Z",
+		"2026-12-01T00:00:00.190000001Z",
+		"2026-12-01T00:00:00Z",
+	} {
+		_, err := db.Exec("INSERT INTO operation_logs(action, result, message, created_at) VALUES ('terminate', 'success', '', ?)", timestamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for attempt := 0; attempt < 2; attempt++ {
+		store, err := NewStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := store.GetOperationLogs(ctx)
+		store.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 4 || rows[0].ID != 3 || rows[1].ID != 1 || rows[2].ID != 2 || rows[3].ID != 4 {
+			t.Fatalf("incorrect log order after migration: %+v", rows)
+		}
+	}
 }

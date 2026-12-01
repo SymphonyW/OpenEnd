@@ -4,6 +4,7 @@ package port
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -16,10 +17,11 @@ type fakePortKillOperations struct {
 	connections map[string][]gopsnet.ConnectionStat
 	killResult  processscanner.OperationResult
 	killedPID   int
+	readError   error
 }
 
 func (ops *fakePortKillOperations) connectionsWithContext(ctx context.Context, protocol string) ([]gopsnet.ConnectionStat, error) {
-	return ops.connections[protocol], nil
+	return ops.connections[protocol], ops.readError
 }
 
 func (ops *fakePortKillOperations) killProcessByPID(ctx context.Context, pid int) processscanner.OperationResult {
@@ -136,5 +138,16 @@ func TestKillProcessByPortReturnsProtectedProcessResult(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(result.Message), "protected") {
 		t.Fatalf("expected protected message, got %q", result.Message)
+	}
+}
+
+func TestConfirmedPortKillRefusesIncompleteConnectionTables(t *testing.T) {
+	ops := &fakePortKillOperations{
+		connections: map[string][]gopsnet.ConnectionStat{"tcp": {{Laddr: gopsnet.Addr{Port: 3000}, Pid: 100}}},
+		readError:   errors.New("IPv6 scan failed"),
+	}
+	result := killProcessByPort(context.Background(), 3000, "TCP", ops, 100)
+	if result.Success || ops.killedPID != 0 || !strings.Contains(result.Message, "IPv6") {
+		t.Fatalf("incomplete owner list must not end a process: %+v killed=%d", result, ops.killedPID)
 	}
 }

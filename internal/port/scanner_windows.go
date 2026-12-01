@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"openend/internal/config"
 	processscanner "openend/internal/process"
@@ -45,17 +46,18 @@ func ListWithProtector(ctx context.Context, protector processscanner.Protector) 
 		protector = config.DefaultProtectionRules()
 	}
 
-	tcpConnections, err := gopsnet.ConnectionsWithContext(ctx, "tcp")
+	capturedAt := time.Now().UnixMilli()
+	tcpConnections, err := readConnections(ctx, "tcp")
 	if err != nil {
 		return nil, fmt.Errorf("scan Windows TCP ports: %w; try running as administrator if Windows denied access to connection tables", err)
 	}
 
-	udpConnections, err := gopsnet.ConnectionsWithContext(ctx, "udp")
+	udpConnections, err := readConnections(ctx, "udp")
 	if err != nil {
 		return nil, fmt.Errorf("scan Windows UDP ports: %w; try running as administrator if Windows denied access to connection tables", err)
 	}
 
-	processes := buildProcessIndex(ctx, protector, tcpConnections, udpConnections)
+	processes := buildProcessIndex(ctx, protector, capturedAt, tcpConnections, udpConnections)
 	ports := make([]Info, 0, len(tcpConnections)+len(udpConnections))
 	seen := make(map[string]struct{})
 
@@ -110,7 +112,7 @@ func appendConnections(ports []Info, connections []gopsnet.ConnectionStat, proto
 	return ports
 }
 
-func buildProcessIndex(ctx context.Context, protector processscanner.Protector, connectionGroups ...[]gopsnet.ConnectionStat) map[int32]processInfo {
+func buildProcessIndex(ctx context.Context, protector processscanner.Protector, capturedAt int64, connectionGroups ...[]gopsnet.ConnectionStat) map[int32]processInfo {
 	pids := make(map[int32]struct{})
 	for _, connections := range connectionGroups {
 		for _, connection := range connections {
@@ -129,6 +131,9 @@ func buildProcessIndex(ctx context.Context, protector processscanner.Protector, 
 
 		info := processInfo{}
 		info.createdAt, _ = process.CreateTimeWithContext(ctx)
+		if info.createdAt >= capturedAt {
+			continue
+		}
 		if name, err := process.NameWithContext(ctx); err == nil {
 			info.name = strings.TrimSpace(name)
 			info.isProtected = protector.IsProtectedName(info.name)

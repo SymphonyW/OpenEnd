@@ -7,7 +7,7 @@ import type {SystemResourceInfo} from './types/systemResources';
 const appStyles = readFileSync('src/App.css', 'utf8');
 
 const getSystemResourceInfoMock = vi.fn();
-const getNetworkSnapshotMock = vi.fn();
+const getNetworkViewMock = vi.fn();
 const getNetworkSummaryMock = vi.fn();
 const getProcessListMock = vi.fn();
 const getProcessDetailMock = vi.fn();
@@ -42,12 +42,12 @@ vi.mock('../wailsjs/go/main/App', () => ({
     GetCleanupRules: () => getCleanupRulesMock(),
     GetOperationLogs: () => getOperationLogsMock(),
     GetPortList: () => getPortListMock(),
-    GetProcessDetail: (pid: number) => getProcessDetailMock(pid),
+    GetProcessDetail: (pid: number, createdAt: number) => getProcessDetailMock(pid, createdAt),
     GetProcessList: () => getProcessListMock(),
     GetProtectionSettings: () => getProtectionSettingsMock(),
     GetRecentOperationLogsForResource: (pid: number, processName: string, ports: number[]) => getRecentOperationLogsForResourceMock(pid, processName, ports),
     GetSystemResourceInfo: () => getSystemResourceInfoMock(),
-    GetNetworkSnapshot: () => getNetworkSnapshotMock(),
+    GetNetworkView: () => getNetworkViewMock(),
     GetNetworkSummary: () => getNetworkSummaryMock(),
     KillProcessByPID: (pid: number, createdAt: number) => killProcessByPIDMock(pid, createdAt),
     KillProcessByPort: (port: number, protocol: string, pid: number, createdAt: number) => killProcessByPortMock(port, protocol, pid, createdAt),
@@ -323,10 +323,10 @@ describe('App layout navigation', () => {
         browserOpenURLMock.mockReset();
         getSystemResourceInfoMock.mockReset();
         getSystemResourceInfoMock.mockResolvedValue(makeSystemResourceInfo());
-        getNetworkSnapshotMock.mockReset();
-        getNetworkSnapshotMock.mockResolvedValue({state: 'unavailable', error: 'network.permission: Access denied', attributionError: '', startedAt: 0, updatedAt: 0, eventsLost: 0, buffersLost: 0, downloadBytes: 0, uploadBytes: 0, localDownloadBytes: 0, localUploadBytes: 0, downloadRate: 0, uploadRate: 0, processes: [], history: []});
+        getNetworkViewMock.mockReset();
+        getNetworkViewMock.mockResolvedValue({state: 'unavailable', error: 'network.permission: Access denied', attributionError: '', startedAt: 0, updatedAt: 0, eventsLost: 0, buffersLost: 0, downloadBytes: 0, uploadBytes: 0, localDownloadBytes: 0, localUploadBytes: 0, downloadRate: 0, uploadRate: 0, processes: [], history: []});
         getNetworkSummaryMock.mockReset();
-        getNetworkSummaryMock.mockImplementation(() => getNetworkSnapshotMock());
+        getNetworkSummaryMock.mockImplementation(() => getNetworkViewMock());
         getProcessListMock.mockReset();
         getProcessListMock.mockResolvedValue(processRows);
         setProcessProjectMock.mockReset();
@@ -553,19 +553,19 @@ describe('App layout navigation', () => {
         const snapshot = {state: 'ready', error: '', attributionError: '', startedAt: 1000, updatedAt: 3000, eventsLost: 0, buffersLost: 0,
             downloadBytes: 2048, uploadBytes: 1024, localDownloadBytes: 0, localUploadBytes: 0, downloadRate: 64, uploadRate: 32, processes: [],
             history: [{time: 2000, downloadRate: 64, uploadRate: 32}, {time: 3000, downloadRate: 128, uploadRate: 16}]};
-        getNetworkSnapshotMock.mockResolvedValue(snapshot);
+        getNetworkViewMock.mockResolvedValue(snapshot);
         getNetworkSummaryMock.mockResolvedValue(snapshot);
         render(<App/>);
         await screen.findByLabelText('CPU usage chart');
         expect(getNetworkSummaryMock).toHaveBeenCalledTimes(1);
-        expect(getNetworkSnapshotMock).not.toHaveBeenCalled();
+        expect(getNetworkViewMock).not.toHaveBeenCalled();
         const networkResource = screen.getAllByRole('button', {name: 'Network'}).find(button => button.hasAttribute('aria-pressed'))!;
         fireEvent.click(networkResource);
         expect(await screen.findByRole('img', {name: 'Network upload and download chart'})).toBeInTheDocument();
         const sidebar = screen.getByRole('complementary', {name: 'Primary navigation'});
         fireEvent.click(within(sidebar).getByRole('button', {name: 'Network'}));
         expect(await screen.findByText('No matching traffic has been collected yet.')).toBeInTheDocument();
-        expect(getNetworkSnapshotMock).toHaveBeenCalledTimes(1);
+        expect(getNetworkViewMock).toHaveBeenCalledTimes(1);
         await act(async () => { fireEvent.click(within(sidebar).getByRole('button', {name: 'Performance'})); });
         expect(screen.getByRole('img', {name: 'Network upload and download chart'}).querySelectorAll('polyline')).toHaveLength(2);
     });
@@ -900,7 +900,7 @@ describe('App layout navigation', () => {
         expect(nodeRow).not.toBeNull();
         fireEvent.click(nodeRow as HTMLTableRowElement);
 
-        await waitFor(() => expect(getProcessDetailMock).toHaveBeenCalledWith(100));
+        await waitFor(() => expect(getProcessDetailMock).toHaveBeenCalledWith(100, 1000));
         const drawer = await screen.findByRole('complementary', {name: 'Process detail'});
         const processDetailHeader = drawer.querySelector('.detail-drawer-header') as HTMLElement;
 
@@ -922,6 +922,29 @@ describe('App layout navigation', () => {
 
         expect(screen.queryByRole('complementary', {name: 'Process detail'})).not.toBeInTheDocument();
         expect(screen.getByLabelText('Process name')).toHaveValue('node');
+    });
+
+    it('keeps the selected process detail when a previous request returns late', async () => {
+        const first = {...processRows[0], pid: 100, name: 'review-a.exe', createdAt: 1000};
+        const second = {...processRows[0], pid: 101, name: 'review-b.exe', createdAt: 1001};
+        getProcessListMock.mockResolvedValue([first, second]);
+        let resolveFirst!: (value: typeof nodeProcessDetail) => void;
+        getProcessDetailMock.mockImplementation((pid: number) =>
+            pid === first.pid ? new Promise(resolve => { resolveFirst = resolve; })
+                : Promise.resolve({...nodeProcessDetail, pid: second.pid, createdAt: second.createdAt, processName: second.name}));
+        render(<App/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Processes'}));
+        const oldRow = (await screen.findByText(first.name)).closest('tr')!;
+        const newRow = screen.getByText(second.name).closest('tr')!;
+        fireEvent.click(oldRow);
+        fireEvent.click(newRow);
+        const drawer = await screen.findByRole('complementary', {name: 'Process detail'});
+        expect(await within(drawer).findByRole('heading', {name: 'review-b.exe PID 101'})).toBeInTheDocument();
+        await act(async () => resolveFirst({...nodeProcessDetail, processName: first.name}));
+        expect(newRow).toHaveAttribute('aria-selected', 'true');
+        expect(within(drawer).getByRole('heading', {name: 'review-b.exe PID 101'})).toBeInTheDocument();
+        fireEvent.click(within(drawer).getByRole('button', {name: 'End Process'}));
+        expect(within(screen.getByRole('dialog')).getByText(second.name)).toBeInTheDocument();
     });
 
     it('confirms before ending a process from the detail drawer', async () => {
@@ -1235,7 +1258,8 @@ describe('App layout navigation', () => {
             vi.advanceTimersByTime(5000);
         });
         await act(async () => {});
-        expect(screen.getByText('Unable to load port list.')).toBeInTheDocument();
+        expect(screen.getByText('Unable to load port list. scan failed')).toBeInTheDocument();
+        expect(screen.queryByText('No ports found.')).not.toBeInTheDocument();
     });
 
     it('loads Cleanup candidates from rules and shows matched rule reasons without protected processes', async () => {

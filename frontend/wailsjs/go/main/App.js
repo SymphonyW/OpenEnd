@@ -42,6 +42,10 @@ export function GetNetworkSummary() {
   return window['go']['main']['App']['GetNetworkSummary']();
 }
 
+export function GetNetworkView(arg1, arg2) {
+  return window['go']['main']['App']['GetNetworkView'](arg1, arg2);
+}
+
 export function GetOperationLogs() {
   return window['go']['main']['App']['GetOperationLogs']();
 }
@@ -50,8 +54,8 @@ export function GetPortList() {
   return window['go']['main']['App']['GetPortList']();
 }
 
-export function GetProcessDetail(arg1) {
-  return window['go']['main']['App']['GetProcessDetail'](arg1);
+export function GetProcessDetail(arg1, arg2) {
+  return window['go']['main']['App']['GetProcessDetail'](arg1, arg2);
 }
 
 export function GetProcessList() {

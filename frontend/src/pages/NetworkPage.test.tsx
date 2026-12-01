@@ -4,11 +4,11 @@ import NetworkPage from './NetworkPage';
 import {NetworkPerformance} from '../components/NetworkChart';
 import {PageActivityContext} from '../hooks/useSequentialAutoRefresh';
 import {createTranslator} from '../services/i18n';
-import {networkGroups} from '../services/network';
-import type {NetworkSnapshot, NetworkProcess} from '../types/network';
+import {ownershipOf} from '../services/projects';
+import type {NetworkSnapshot, NetworkProcess, NetworkGroup} from '../types/network';
 
 const load = vi.hoisted(() => vi.fn());
-vi.mock('../../wailsjs/go/main/App', () => ({GetNetworkSnapshot: () => load()}));
+vi.mock('../../wailsjs/go/main/App', () => ({GetNetworkView: async (query: string, expanded: string[]) => networkView(await load(query, expanded), query, expanded)}));
 const t = createTranslator('en');
 const page = {id: 'network' as const, label: 'Network', title: 'Network', description: '', eyebrow: ''};
 const row = (id: number, overrides: Partial<NetworkProcess> = {}): NetworkProcess => ({
@@ -21,18 +21,28 @@ const snapshot = (overrides: Partial<NetworkSnapshot> = {}): NetworkSnapshot => 
     processes: [row(1)], history: [{time: 2000, downloadRate: 128, uploadRate: 32}, {time: 3000, downloadRate: 64, uploadRate: 64}], ...overrides,
 });
 
+function networkView(snapshot: NetworkSnapshot, query: string, expanded: string[]) {
+    const groups = new Map<string, NetworkGroup>();
+    for (const row of snapshot.processes) {
+        const owner = ownershipOf(row);
+        let group = groups.get(owner.key);
+        if (!group) {
+            group = {...owner, rows: [], processCount: 0, downloadBytes: 0, uploadBytes: 0,
+                localDownloadBytes: 0, localUploadBytes: 0, downloadRate: 0, uploadRate: 0};
+            groups.set(owner.key, group);
+        }
+        group.rows.push(row);
+        group.processCount++;
+        for (const key of ['downloadBytes', 'uploadBytes', 'localDownloadBytes', 'localUploadBytes', 'downloadRate', 'uploadRate'] as const) group[key] += row[key];
+    }
+    return {...snapshot, processes: [], groups: [...groups.values()]
+        .filter(group => !query || (group.name + ' ' + group.path).toLowerCase().includes(query))
+        .map(group => ({...group, rows: expanded.includes(group.key) ? group.rows : []}))};
+}
+
 describe('session network monitoring', () => {
     beforeEach(() => { load.mockReset(); load.mockResolvedValue(snapshot()); });
     afterEach(() => { vi.useRealTimers(); });
-
-    it('groups archived processes without merging same-name apps or projects', () => {
-        const groups = networkGroups([row(1, {exited: true}), row(2), row(3, {projectPath: 'D:\\other\\repo'}), row(4, {projectPath: '', applicationPath: 'D:\\repo', applicationName: 'repo'})], 'total');
-        expect(groups).toHaveLength(3);
-        const repo = groups.find(group => group.key === 'd:/repo')!;
-        expect(repo.downloadBytes).toBe(4096);
-        expect(repo.rows).toHaveLength(2);
-        expect(repo.rows.some(process => process.exited)).toBe(true);
-    });
 
     it('shows totals, expands exited processes and separates localhost counters', async () => {
         load.mockResolvedValue(snapshot({processes: [row(1, {exited: true})]}));
@@ -44,13 +54,14 @@ describe('session network monitoring', () => {
         expect(period.querySelectorAll('time')[0]).toHaveAttribute('dateTime', new Date(1000).toISOString());
         expect(period.querySelectorAll('time')[1]).toHaveAttribute('dateTime', new Date(3000).toISOString());
         fireEvent.click(within(table).getByRole('button', {name: /repo/}));
-        expect(within(table).getByText('node.exe')).toBeInTheDocument();
+        expect(await within(table).findByText('node.exe')).toBeInTheDocument();
+        expect(load).toHaveBeenLastCalledWith('', ['d:/repo']);
         expect(within(table).getByText(/PID 42 · Exited/)).toBeInTheDocument();
         expect(within(table).getAllByText('2.0 KB')).toHaveLength(2);
         fireEvent.change(screen.getByLabelText('Traffic scope'), {target: {value: 'local'}});
         expect(within(table).getAllByText('512 B')).toHaveLength(2);
         expect(within(table).getAllByText('768 B')).toHaveLength(2);
-        fireEvent.change(screen.getByLabelText('Search app, project or process'), {target: {value: 'missing'}});
+        await act(async () => { fireEvent.change(screen.getByLabelText('Search app, project or process'), {target: {value: 'missing'}}); });
         expect(screen.getByText('No matching traffic has been collected yet.')).toBeInTheDocument();
     });
 
@@ -63,7 +74,7 @@ describe('session network monitoring', () => {
         const table = await screen.findByRole('table');
         expect(within(table).getByRole('img', {name: 'App icon'}).querySelector('img')).toHaveAttribute('src', mainIcon);
         fireEvent.click(within(table).getByRole('button', {name: /App/}));
-        expect(within(table).getByRole('img', {name: 'helper.exe icon'}).querySelector('img')).toHaveAttribute('src', helperIcon);
+        expect((await within(table).findByRole('img', {name: 'helper.exe icon'})).querySelector('img')).toHaveAttribute('src', helperIcon);
     });
 
     it('shows a permission explanation instead of valid zero totals', async () => {
@@ -84,19 +95,19 @@ describe('session network monitoring', () => {
         const direction = await screen.findByRole('img', {name: /Traffic direction:/});
         expect(direction).toHaveAccessibleName('Traffic direction: Downloaded 4.0 KB (50.0%), Uploaded 4.0 KB (50.0%)');
         expect(screen.getByRole('list', {name: 'App and project traffic'}).children).toHaveLength(2);
-        fireEvent.change(screen.getByLabelText('Search app, project or process'), {target: {value: 'Alpha'}});
-        expect(direction).toHaveAccessibleName('Traffic direction: Downloaded 3.0 KB (75.0%), Uploaded 1.0 KB (25.0%)');
+        await act(async () => { fireEvent.change(screen.getByLabelText('Search app, project or process'), {target: {value: 'Alpha'}}); });
+        expect(screen.getByRole('img', {name: /Traffic direction:/})).toHaveAccessibleName('Traffic direction: Downloaded 3.0 KB (75.0%), Uploaded 1.0 KB (25.0%)');
         expect(screen.getByRole('listitem')).toHaveAccessibleName(/Alpha: 4.0 KB, 100.0%/);
         expect(screen.getByText('Search results')).toBeInTheDocument();
         fireEvent.change(screen.getByLabelText('Traffic scope'), {target: {value: 'local'}});
-        expect(direction).toHaveAccessibleName('Traffic direction: Downloaded 128 B (25.0%), Uploaded 384 B (75.0%)');
+        expect(screen.getByRole('img', {name: /Traffic direction:/})).toHaveAccessibleName('Traffic direction: Downloaded 128 B (25.0%), Uploaded 384 B (75.0%)');
         const leader = screen.getByRole('listitem');
         expect(leader).toHaveAccessibleName(/Alpha: 512 B, 100.0%/);
         expect(leader.querySelector('.network-download-bar')).toHaveStyle({width: '25%'});
         expect(leader.querySelector('.network-upload-bar')).toHaveStyle({width: '75%'});
-        fireEvent.change(screen.getByLabelText('Search app, project or process'), {target: {value: 'missing'}});
-        expect(direction).toHaveAccessibleName('Traffic direction: Downloaded 0 B (—), Uploaded 0 B (—)');
-        expect(direction.querySelectorAll('circle')).toHaveLength(1);
+        await act(async () => { fireEvent.change(screen.getByLabelText('Search app, project or process'), {target: {value: 'missing'}}); });
+        expect(screen.getByRole('img', {name: /Traffic direction:/})).toHaveAccessibleName('Traffic direction: Downloaded 0 B (—), Uploaded 0 B (—)');
+        expect(screen.getByRole('img', {name: /Traffic direction:/}).querySelectorAll('circle')).toHaveLength(1);
         expect(screen.queryByRole('list')).not.toBeInTheDocument();
         expect(screen.getByText('No matching traffic has been collected yet.')).toBeInTheDocument();
     });

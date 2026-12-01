@@ -50,16 +50,18 @@ func (s *Store) AddOperationLog(ctx context.Context, input OperationLogInput) er
 		return fmt.Errorf("operation log result cannot be empty")
 	}
 
+	now := time.Now().UTC()
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO operation_logs (action, pid, process_name, port, result, message, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?);`,
+INSERT INTO operation_logs (action, pid, process_name, port, result, message, created_at, created_at_ns)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
 		action,
 		input.PID,
 		strings.TrimSpace(input.ProcessName),
 		input.Port,
 		result,
 		strings.TrimSpace(input.Message),
-		time.Now().UTC().Format(time.RFC3339Nano),
+		now.Format(time.RFC3339Nano),
+		now.UnixNano(),
 	)
 	if err != nil {
 		return fmt.Errorf("add operation log: %w", err)
@@ -80,7 +82,7 @@ func (s *Store) GetOperationLogs(ctx context.Context) ([]OperationLog, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, action, pid, process_name, port, result, message, created_at
 FROM operation_logs
-ORDER BY created_at DESC, id DESC
+ORDER BY created_at_ns DESC, id DESC
 LIMIT ?;`, defaultOperationLogListLimit)
 	if err != nil {
 		return nil, fmt.Errorf("list operation logs: %w", err)
@@ -108,7 +110,7 @@ func (s *Store) GetRecentOperationLogsForProcess(ctx context.Context, pid int, p
 SELECT id, action, pid, process_name, port, result, message, created_at
 FROM operation_logs
 WHERE pid = ? OR (? <> '' AND lower(process_name) = lower(?))
-ORDER BY created_at DESC, id DESC
+ORDER BY created_at_ns DESC, id DESC
 LIMIT ?;`, pid, normalizedName, normalizedName, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list process operation logs: %w", err)
@@ -159,7 +161,7 @@ func (s *Store) GetRecentOperationLogsForResource(ctx context.Context, pid int, 
 SELECT id, action, pid, process_name, port, result, message, created_at
 FROM operation_logs
 WHERE ` + strings.Join(conditions, " OR ") + `
-ORDER BY created_at DESC, id DESC
+ORDER BY created_at_ns DESC, id DESC
 LIMIT ?;`
 	args = append(args, limit)
 
@@ -213,3 +215,46 @@ func normalizeLogPorts(ports []int) []int {
 
 	return normalized
 }
+
+// Older versions stored only UTC RFC3339Nano strings, with variable-width
+// fractions. Backfill their numeric timestamps before switching the sort order.
+func (s *Store) migrateOperationLogTimestamps(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var hasTimestamp int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info('operation_logs') WHERE name = 'created_at_ns'").Scan(&hasTimestamp); err != nil {
+		return err
+	}
+	if hasTimestamp == 0 {
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE operation_logs ADD COLUMN created_at_ns INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, backfillOperationLogTimestampsSQL); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS idx_operation_logs_created_at_ns ON operation_logs (created_at_ns DESC, id DESC)"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DROP INDEX IF EXISTS idx_operation_logs_created_at"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Parse whole UTC seconds separately, then right-pad the fraction to nine
+// digits. SQLite's date functions only preserve millisecond precision.
+const backfillOperationLogTimestampsSQL = `
+UPDATE operation_logs
+SET created_at_ns = COALESCE(
+	CAST(strftime('%s', substr(created_at, 1, 19) || 'Z') AS INTEGER) * 1000000000 +
+	CAST(substr(
+		CASE WHEN substr(created_at, 20, 1) = '.'
+			THEN rtrim(substr(created_at, 21), 'Z')
+			ELSE ''
+		END || '000000000', 1, 9) AS INTEGER),
+	0
+);`

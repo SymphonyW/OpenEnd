@@ -82,7 +82,7 @@ sequenceDiagram
     A-->>V: JSON 可序列化结果或错误
 ```
 
-`main.go` 创建 1400×900 的窗口，最小尺寸为 960×640，使用浅色 Windows 标题栏主题。`OnStartup` 把 Wails context 保存到 `App.ctx`；若测试或非标准调用发生在启动前，`appContext()` 会回退到 `context.Background()`。当前没有 `OnShutdown` 资源需要长期释放，因为每个 SQLite 操作都使用短生命周期 `Store` 并在调用结束时关闭。
+`main.go` 创建 1400×900 的窗口，最小尺寸为 960×640，使用浅色 Windows 标题栏主题。`OnStartup` 把 Wails context 保存到 `App.ctx`；若测试或非标准调用发生在启动前，`appContext()` 会回退到 `context.Background()`。应用启动时打开共享 SQLite 存储，退出时在 `OnShutdown` 停止网络采集并关闭存储。
 
 若 `wails.Run` 返回错误，入口只用 `println` 输出错误，没有显式设置非零进程退出码或弹出原生错误对话框。构建生产启动诊断时需要考虑这一行为。
 
@@ -227,7 +227,7 @@ Windows 图标路径经过 trim、`filepath.Clean` 和小写归一化后作为�
 
 ### 端口模块
 
-端口扫描分别调用 `gopsutil/net.ConnectionsWithContext(ctx, "tcp")` 与 `"udp"`。任一协议查询失败都会让整个扫描失败，并在消息中提示 Windows 连接表权限问题。扫描成功后只为连接表中实际出现的 PID 建立进程索引，避免遍历全部系统进程。
+端口扫描用 Windows IP Helper API 分别读取 TCP/UDP 的 IPv4 和 IPv6 连接表。任一表读取失败时，返回该表的错误，由界面提示采集失败。按端口结束进程也用这套接口重新核对占用者。扫描成功后只为连接表中出现的 PID 查询进程信息。
 
 每条端口记录包含本地端口、协议、状态、PID、进程名、进程路径和保护标记。实现细节如下：
 
@@ -310,7 +310,7 @@ erDiagram
 - `SetMaxOpenConns(1)` 把每个 `Store` 限制为单连接，降低 SQLite 锁竞争。
 - 进程级 `storeInitializeMu` 串行化 schema 创建与默认规则播种，支持多个 Wails 调用并发首次打开数据库。
 - `CREATE TABLE/INDEX IF NOT EXISTS` 和内置规则 `ON CONFLICT(id) DO NOTHING` 让初始化幂等；用户已经禁用的内置规则不会被下次打开重置。
-- 当前门面层每次操作打开、初始化并关闭一个 `Store`，没有长连接或显式迁移版本表。
+- 应用复用单个 `Store`。日志排序使用纳秒时间戳，旧记录在打开数据库时事务迁移。
 - 建表、索引创建和默认规则播种没有包在同一事务中；中途失败可能留下部分 schema，但幂等语句允许下次打开继续补全。
 - 目录创建传入 `0700` 是仅用户访问的设计意图；Windows 不提供与 POSIX mode 完全相同的权限保证。
 
@@ -442,7 +442,7 @@ stateDiagram-v2
 
 `Promise.all` 同时请求进程与端口，但端口 Promise 自行 catch 为 `[]`，所以端口权限问题不会清空进程主列表。过滤后的列表先按进程名不区分大小写包含匹配、再按 PID 字符串包含匹配，最后按内存或 CPU 降序排列。
 
-详情是独立的 `GetProcessDetail(pid)` 请求，包含字段级权限错误、相关端口与最近日志。5 秒列表刷新不会自动重载已经打开的详情。行支持鼠标点击与 Enter/Space；右键菜单在窗口点击、Escape 或新的右键动作时关闭。
+详情是独立的 `GetProcessDetail(pid, createdAt)` 请求，包含字段级权限错误、相关端口与最近日志。5 秒列表刷新不会自动重载已经打开的详情。行支持鼠标点击与 Enter/Space；右键菜单在窗口点击、Escape 或新的右键动作时关闭。
 
 结束按钮会先在 UI 层排除受保护进程，再显示包含 PID、名称等信息的确认框，最后调用后端。UI 检查只改善体验，真正安全边界仍是后端在操作瞬间重新加载的保护规则。
 
@@ -603,7 +603,7 @@ sequenceDiagram
 - 端口解析后到 PID 结束前，端口归属也可能变化；进程模块会复核 PID/名称/保护，但不会再次确认该 PID 仍占用原端口。
 - CPU 列表采样以 PID 为缓存键；PID 极快复用通常因累计 CPU 下降归零，但理论上可能产生一次被夹到 100% 的尖峰。
 - 资源异步采集没有 timeout。若底层调用永久阻塞，`inFlight` 会一直为 true，缓存停留在旧值或零值。
-- SQLite 初始化在当前进程内串行，但普通操作、不同 `Store` 和不同 OpenEnd 进程之间没有额外锁；未显式启用 WAL、busy timeout 或写入重试。
+- 应用内的查询和写入共用一个连接。SQLite 遇到其他连接持锁时最多等待 2 秒。
 
 ### 错误模型
 
@@ -703,7 +703,7 @@ Vite 生产命令先执行严格 TypeScript 检查，再打包：`tsc && vite bu
 
 `wails.json` 定义应用名/输出名 `openend`、产品版本 2.1.2、`nsisType: multiple`，前端安装/构建命令分别为 `npm install` 与 `npm run build`。默认 WebView2 策略为 download；改成 embed 可用于离线安装，但会增大安装包。
 
-仓库中的 GitHub Actions 工作流在 `main` push 或手动触发时使用 Windows runner，使用 `npm install` 安装依赖，安装 Go、Node 22、Wails 2.12、NSIS，再生成并保留 14 天的未签名 artifact `dev-resource-manager-windows-unsigned`。工作流当前没有单独执行 `go test` 或 `npm test`，测试仍需在发布前本地或后续 CI 步骤中保证。当前安装包没有代码签名，公开分发前需要按 `docs/release-windows.md` 的预留流程接入证书并在干净环境验证安装、启动和卸载。
+GitHub Actions 在面向 `main` 的 PR、推送和手动触发时使用 Windows runner，以 `npm ci` 按锁文件安装依赖。推送或手动触发时会安装 Wails 2.12 和 NSIS，生成并保留 14 天的未签名 artifact `dev-resource-manager-windows-unsigned`。工作流先运行前端、Go 后端和发布辅助脚本的测试，再生成安装包。当前安装包没有代码签名，公开分发前需要按 `docs/release-windows.md` 的预留流程接入证书并在干净环境验证安装、启动和卸载。
 
 ## 7. 维护与扩展指南
 

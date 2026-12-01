@@ -2,11 +2,13 @@ package resource
 
 import "testing"
 
-func TestBuildGPUInfoClampsAggregatedEngineUsage(t *testing.T) {
+func TestBuildGPUInfoReportsBusiestPhysicalEngine(t *testing.T) {
 	info := buildGPUInfo(
 		[]gpuEngineCounter{
-			{UtilizationPercentage: 70},
-			{UtilizationPercentage: 55},
+			{Name: "pid_10_luid_0x0_0x1_phys_0_eng_0_engtype_3D", UtilizationPercentage: 25},
+			{Name: "pid_20_luid_0x0_0x1_phys_0_eng_0_engtype_3D", UtilizationPercentage: 40},
+			{Name: "pid_10_luid_0x0_0x1_phys_0_eng_1_engtype_Copy", UtilizationPercentage: 55},
+			{Name: "pid_10_luid_0x0_0x2_phys_0_eng_0_engtype_3D", UtilizationPercentage: 45},
 		},
 		[]gpuMemoryCounter{
 			{DedicatedUsage: 3 * 1024 * 1024 * 1024},
@@ -15,8 +17,8 @@ func TestBuildGPUInfoClampsAggregatedEngineUsage(t *testing.T) {
 		8*1024*1024*1024,
 	)
 
-	if info.GPUPercent != 100 {
-		t.Fatalf("expected GPU percent to be clamped to 100, got %.1f", info.GPUPercent)
+	if info.GPUPercent != 65 {
+		t.Fatalf("expected the busiest engine at 65 percent, got %.1f", info.GPUPercent)
 	}
 }
 
@@ -51,7 +53,10 @@ func TestBuildGPUInfoCalculatesVRAMUsage(t *testing.T) {
 }
 
 func TestBuildGPUInfoPreservesFractionalUsage(t *testing.T) {
-	info := buildGPUInfo([]gpuEngineCounter{{UtilizationPercentage: 0.8}, {UtilizationPercentage: 0.6}}, nil, nil, 0)
+	info := buildGPUInfo([]gpuEngineCounter{
+		{Name: "pid_10_luid_0x0_0x1_phys_0_eng_0_engtype_3D", UtilizationPercentage: 0.8},
+		{Name: "pid_20_luid_0x0_0x1_phys_0_eng_0_engtype_3D", UtilizationPercentage: 0.6},
+	}, nil, nil, 0)
 	if info.GPUPercent != 1.4 {
 		t.Fatalf("expected fractional counter values, got %v", info.GPUPercent)
 	}

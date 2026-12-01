@@ -1,13 +1,12 @@
 import OwnershipIcon from './OwnershipIcon';
 import {formatTraffic, trafficValue} from '../services/network';
-import type {networkGroups} from '../services/network';
-import type {NetworkSnapshot} from '../types/network';
+import type {NetworkSnapshot, NetworkGroup} from '../types/network';
 import type {Translator} from '../services/i18n';
 
 const percent = (value: number, total: number) => total <= 0 ? '—' : value > 0 && value / total < .001 ? '<0.1%' : `${(value / total * 100).toFixed(1)}%`;
 
 export default function NetworkTrafficCharts({snapshot, groups, local, filtered, t}: {
-    snapshot: NetworkSnapshot; groups: ReturnType<typeof networkGroups>; local: boolean; filtered: boolean; t: Translator;
+    snapshot: NetworkSnapshot; groups: NetworkGroup[]; local: boolean; filtered: boolean; t: Translator;
 }) {
     const download = filtered ? groups.reduce((sum, group) => sum + trafficValue(group, 'download', local), 0) : trafficValue(snapshot, 'download', local);
     const upload = filtered ? groups.reduce((sum, group) => sum + trafficValue(group, 'upload', local), 0) : trafficValue(snapshot, 'upload', local);

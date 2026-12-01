@@ -28,9 +28,21 @@ type gpuMemoryCounter struct {
 }
 
 func buildGPUInfo(engineCounters []gpuEngineCounter, memoryCounters []gpuMemoryCounter, names []string, totalVRAMBytes uint64) GPUInfo {
+	// PDH reports one instance per process and engine. Combine processes
+	// sharing the same adapter and engine, then report the busiest engine.
+	usageByEngine := make(map[string]float64)
 	var gpuPercent float64
 	for _, counter := range engineCounters {
-		gpuPercent += float64(counter.UtilizationPercentage)
+		usage := counter.UtilizationPercentage
+		if !isFinite(usage) || usage < 0 {
+			continue
+		}
+		if _, engine, ok := strings.Cut(strings.ToLower(counter.Name), "_luid_"); ok {
+			engine, _, _ = strings.Cut(engine, "_engtype_")
+			usageByEngine[engine] += usage
+			usage = usageByEngine[engine]
+		}
+		gpuPercent = math.Max(gpuPercent, usage)
 	}
 
 	var usedVRAMBytes uint64

@@ -4,26 +4,27 @@ import StatusMessage from '../components/StatusMessage';
 import OwnershipIcon from '../components/OwnershipIcon';
 import ProcessNameCell from '../components/ProcessNameCell';
 import NetworkTrafficCharts from '../components/NetworkTrafficCharts';
-import {useNetworkSnapshot} from '../hooks/useNetworkSnapshot';
-import {formatRate, formatTraffic, networkGroups, networkMessage, trafficValue} from '../services/network';
+import {useNetworkView} from '../hooks/useNetworkSnapshot';
+import {formatRate, formatTraffic, networkMessage, trafficValue} from '../services/network';
 import type {NetworkSort} from '../services/network';
 import type {TrafficCounters} from '../types/network';
 import type {Translator} from '../services/i18n';
 import type {PageDefinition} from '../types/navigation';
 
 export default function NetworkPage({page, t}: {page: PageDefinition; t: Translator}) {
-    const {snapshot, failed} = useNetworkSnapshot();
     const [search, setSearch] = useState('');
     const [sort, setSort] = useState<NetworkSort>('total');
     const [local, setLocal] = useState(false);
     const [expanded, setExpanded] = useState<Set<string>>(new Set());
     const query = search.trim().toLowerCase();
-    const groups = networkGroups(snapshot?.processes ?? [], sort, local).filter(group => trafficValue(group, 'total', local) > 0).filter(group =>
-        !query || `${group.name} ${group.path}`.toLowerCase().includes(query)
-        || group.rows.some(row => `${row.name} ${row.pid} ${row.commandLine}`.toLowerCase().includes(query)));
+    const {view: snapshot, loadedQuery, failed} = useNetworkView(query, expanded);
+    const compare = (left: TrafficCounters, right: TrafficCounters) => trafficValue(right, sort, local) - trafficValue(left, sort, local);
+    const groups = (loadedQuery === query ? snapshot?.groups ?? [] : []).filter(group => trafficValue(group, 'total', local) > 0)
+        .sort((left, right) => compare(left, right) || left.name.localeCompare(right.name));
     const available = !!snapshot && snapshot.startedAt > 0;
     const stale = failed || snapshot?.state === 'stale';
-    const message = failed ? t('network.loadError') : networkMessage(snapshot, t);
+    const searchPending = loadedQuery !== query && !failed;
+    const message = failed ? t('network.loadError') : searchPending ? t('network.loading') : networkMessage(snapshot, t);
     const periodStart = available ? new Date(snapshot.startedAt) : null;
     const periodEnd = available ? new Date(Math.max(snapshot.startedAt, snapshot.updatedAt)) : null;
     const includeDate = periodStart?.toDateString() !== periodEnd?.toDateString();
@@ -50,12 +51,12 @@ export default function NetworkPage({page, t}: {page: PageDefinition; t: Transla
                 {' — '}<time dateTime={periodEnd.toISOString()}>{formatPeriodTime(periodEnd)}</time>
             </span>}
         </div>
-        {message && <StatusMessage variant={snapshot?.state === 'collecting' || !snapshot && !failed ? 'loading' : 'warning'}>{message}</StatusMessage>}
+        {message && <StatusMessage variant={searchPending || snapshot?.state === 'collecting' || !snapshot && !failed ? 'loading' : 'warning'}>{message}</StatusMessage>}
         {!!snapshot && (snapshot.eventsLost > 0 || snapshot.buffersLost > 0) && <StatusMessage variant="warning">{t('network.eventsLost')}</StatusMessage>}
         {!!snapshot?.unparsedEvents && <StatusMessage variant="warning">{t('network.unparsedEvents')}</StatusMessage>}
         {!!snapshot?.attributionError && <StatusMessage variant="warning">{t('network.attributionError')}</StatusMessage>}
         {stale && available && <StatusMessage variant="warning">{t('resource.stale')}</StatusMessage>}
-        {available && <>
+        {available && loadedQuery === query && <>
             <NetworkTrafficCharts snapshot={snapshot} groups={groups} local={local} filtered={!!query} t={t}/>
             {groups.length > 0 && <ScrollableDataTable scrollbarLabel={t('network.table')}>
                 <table className="process-table network-table" aria-label={t('network.table')}>
@@ -66,10 +67,10 @@ export default function NetworkPage({page, t}: {page: PageDefinition; t: Transla
                             const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next;
                         })}><span aria-hidden="true">{expanded.has(group.key) ? '▾' : '▸'}</span>
                             <OwnershipIcon kind={group.kind} iconDataURL={group.iconDataURL} name={group.name || t('projects.ungrouped')}/>
-                            <span className="network-group-identity"><span>{group.name || t('projects.ungrouped')} <small>{group.rows.length} {t('network.processes')}</small></span>
+                            <span className="network-group-identity"><span>{group.name || t('projects.ungrouped')} <small>{group.processCount} {t('network.processes')}</small></span>
                                 <span className="network-path" title={group.path}>{group.kind === 'project' ? t('projects.kindProject') : group.kind === 'application' ? t('projects.kindApplication') : ''}{group.path ? ` · ${group.path}` : ''}</span>
                             </span></button></td>{cells(group)}</tr>
-                        {expanded.has(group.key) && group.rows.map(row => <tr key={row.id}><td className="network-process" title={row.commandLine || row.path}>
+                        {expanded.has(group.key) && [...group.rows].sort(compare).map(row => <tr key={row.id}><td className="network-process" title={row.commandLine || row.path}>
                             <span className="network-process-identity"><ProcessNameCell iconDataURL={row.iconDataURL} name={row.name} fallbackName={t('common.unavailable')}/>
                                 <small>PID {row.pid} · {row.exited ? t('network.exited') : t('network.running')}</small></span>
                         </td>{cells(row)}</tr>)}

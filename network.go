@@ -20,6 +20,13 @@ func (a *App) GetNetworkSnapshot() network.Snapshot {
 	return a.networkMonitor.Snapshot()
 }
 
+func (a *App) GetNetworkView(query string, expanded []string) network.View {
+	if a.networkMonitor == nil {
+		return network.View{Snapshot: a.GetNetworkSummary(), Groups: []network.Group{}}
+	}
+	return a.networkMonitor.View(query, expanded)
+}
+
 // GetNetworkSummary returns the same counters and history without process rows.
 func (a *App) GetNetworkSummary() network.Snapshot {
 	if a.networkMonitor == nil {
@@ -92,4 +99,5 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.networkMonitor != nil {
 		a.networkMonitor.Close()
 	}
+	a.closeConfigStore()
 }

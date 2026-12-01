@@ -14,7 +14,7 @@ import (
 )
 
 // ReadProcessSnapshot reads detail fields for a single Windows process.
-func ReadProcessSnapshot(ctx context.Context, pid int32, protector processscanner.Protector) (ProcessSnapshot, error) {
+func ReadProcessSnapshot(ctx context.Context, pid int32, expectedCreatedAt int64, protector processscanner.Protector) (ProcessSnapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -32,6 +32,9 @@ func ReadProcessSnapshot(ctx context.Context, pid int32, protector processscanne
 
 	snapshot := ProcessSnapshot{PID: pid}
 	snapshot.CreatedAt, _ = process.CreateTimeWithContext(ctx)
+	if snapshot.CreatedAt != expectedCreatedAt {
+		return ProcessSnapshot{}, fmt.Errorf("process identity changed for PID %d; refresh and try again", pid)
+	}
 	if name, err := process.NameWithContext(ctx); err == nil {
 		snapshot.ProcessName = strings.TrimSpace(name)
 	}
@@ -59,6 +62,15 @@ func ReadProcessSnapshot(ctx context.Context, pid int32, protector processscanne
 		snapshot.IsProtected = protector.IsProtectedName(snapshot.ProcessName)
 	}
 
+	if expectedCreatedAt > 0 {
+		current, err := gopsprocess.NewProcessWithContext(ctx, pid)
+		if err != nil {
+			return ProcessSnapshot{}, fmt.Errorf("recheck process identity for PID %d: %w", pid, err)
+		}
+		if createdAt, err := current.CreateTimeWithContext(ctx); err != nil || createdAt != expectedCreatedAt {
+			return ProcessSnapshot{}, fmt.Errorf("process identity changed for PID %d; refresh and try again", pid)
+		}
+	}
 	return snapshot, nil
 }
 

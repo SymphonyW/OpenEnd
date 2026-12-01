@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {KeyboardEvent} from 'react';
 import ProcessNameCell from '../components/ProcessNameCell';
 import ScrollableDataTable from '../components/ScrollableDataTable';
@@ -9,7 +9,7 @@ import {useSequentialAutoRefresh} from '../hooks/useSequentialAutoRefresh';
 import {buildCleanupCandidates, formatCleanupRuleNames, formatCleanupRuleReasons} from '../services/cleanup';
 import {loadRecentOperationLogsForResource} from '../services/logs';
 import {isCommonDevelopmentPort, loadPortList} from '../services/ports';
-import {killProcessByPID, loadProcessList} from '../services/processes';
+import {killProcessByPID, loadProcessList, processIdentity, sameProcess} from '../services/processes';
 import {addCustomProtectedProcessName, loadCleanupRules} from '../services/settings';
 import {formatMemorySize, formatPercent, isHighMemoryUsage} from '../services/systemResources';
 import type {Translator} from '../services/i18n';
@@ -31,7 +31,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
     const [processes, setProcesses] = useState<ProcessInfo[]>([]);
     const [ports, setPorts] = useState<PortInfo[]>([]);
     const [cleanupRules, setCleanupRules] = useState<CleanupRule[]>([]);
-    const [selectedPIDs, setSelectedPIDs] = useState<Set<string>>(new Set());
+    const [selectedIdentities, setSelectedIdentities] = useState<Set<string>>(new Set());
     const [ignored, setIgnored] = useState<Set<string>>(new Set());
     const [batchCandidates, setBatchCandidates] = useState<CleanupCandidate[]>([]);
     const [isLoading, setIsLoading] = useState(false);
@@ -42,7 +42,8 @@ function CleanupPage({page, t}: CleanupPageProps) {
     const [operationMessage, setOperationMessage] = useState('');
     const [isConfirmingBatch, setIsConfirmingBatch] = useState(false);
     const [candidateToKill, setCandidateToKill] = useState<CleanupCandidate | null>(null);
-    const [selectedDetailPID, setSelectedDetailPID] = useState<number | null>(null);
+    const [selectedDetail, setSelectedDetail] = useState<string | null>(null);
+    const logRequest = useRef(0);
     const [operationLogs, setOperationLogs] = useState<OperationLog[]>([]);
     const [logsErrorMessage, setLogsErrorMessage] = useState('');
 
@@ -74,45 +75,45 @@ function CleanupPage({page, t}: CleanupPageProps) {
     useSequentialAutoRefresh(loadCleanupData, cleanupRefreshIntervalMs);
 
     const candidates = useMemo(() => {
-        return buildCleanupCandidates(processes, ports, cleanupRules).filter(candidate => !ignored.has(candidateIdentity(candidate)));
+        return buildCleanupCandidates(processes, ports, cleanupRules).filter(candidate => !ignored.has(processIdentity(candidate)));
     }, [cleanupRules, ports, processes, ignored]);
 
     useEffect(() => {
-        setSelectedPIDs((currentSelectedPIDs) => {
-            const selectablePIDs = new Set(
+        setSelectedIdentities((currentSelectedIdentities) => {
+            const selectableIdentities = new Set(
                 candidates
                     .filter((candidate) => !candidate.isProtected)
-                    .map(candidateIdentity),
+                    .map(processIdentity),
             );
-            const nextSelectedPIDs = new Set<string>();
-            currentSelectedPIDs.forEach((pid) => {
-                if (selectablePIDs.has(pid)) {
-                    nextSelectedPIDs.add(pid);
+            const nextSelectedIdentities = new Set<string>();
+            currentSelectedIdentities.forEach((pid) => {
+                if (selectableIdentities.has(pid)) {
+                    nextSelectedIdentities.add(pid);
                 }
             });
 
-            return nextSelectedPIDs;
+            return nextSelectedIdentities;
         });
     }, [candidates]);
 
     const selectedCandidates = useMemo(() => {
-        return candidates.filter((candidate) => selectedPIDs.has(candidateIdentity(candidate)));
-    }, [candidates, selectedPIDs]);
+        return candidates.filter((candidate) => selectedIdentities.has(processIdentity(candidate)));
+    }, [candidates, selectedIdentities]);
 
     const selectedCandidate = useMemo(() => {
-        if (selectedDetailPID === null) {
+        if (selectedDetail === null) {
             return null;
         }
 
-        return candidates.find((candidate) => candidate.pid === selectedDetailPID) ?? null;
-    }, [candidates, selectedDetailPID]);
+        return candidates.find((candidate) => processIdentity(candidate) === selectedDetail) ?? null;
+    }, [candidates, selectedDetail]);
 
     const selectedCandidatePorts = useMemo(() => {
         if (!selectedCandidate) {
             return [];
         }
 
-        return ports.filter((port) => port.pid === selectedCandidate.pid);
+        return ports.filter((port) => sameProcess(port, selectedCandidate));
     }, [ports, selectedCandidate]);
 
     const relatedLogs = useMemo(() => {
@@ -124,26 +125,30 @@ function CleanupPage({page, t}: CleanupPageProps) {
     }, [operationLogs, selectedCandidate]);
 
     useEffect(() => {
-        if (selectedDetailPID === null) {
+        if (selectedDetail === null) {
             return;
         }
-        if (!candidates.some((candidate) => candidate.pid === selectedDetailPID)) {
-            setSelectedDetailPID(null);
+        if (!candidates.some((candidate) => processIdentity(candidate) === selectedDetail)) {
+            logRequest.current++;
+            setSelectedDetail(null);
             setOperationLogs([]);
             setLogsErrorMessage('');
         }
-    }, [candidates, selectedDetailPID]);
+    }, [candidates, selectedDetail]);
 
     const loadRelatedLogs = useCallback(async (candidate: CleanupCandidate) => {
+        const request = ++logRequest.current;
         setLogsErrorMessage('');
 
         try {
-            setOperationLogs(await loadRecentOperationLogsForResource({
+            const logs = await loadRecentOperationLogsForResource({
                 pid: candidate.pid,
                 processName: candidate.name,
                 ports: candidate.ports,
-            }));
+            });
+            if (request === logRequest.current) setOperationLogs(logs);
         } catch {
+            if (request !== logRequest.current) return;
             setOperationLogs([]);
             setLogsErrorMessage(t('logs.error'));
         }
@@ -151,12 +156,14 @@ function CleanupPage({page, t}: CleanupPageProps) {
 
     const openCleanupDetail = (candidate: CleanupCandidate) => {
         setOperationMessage('');
-        setSelectedDetailPID(candidate.pid);
+        setSelectedDetail(processIdentity(candidate));
+        setOperationLogs([]);
         void loadRelatedLogs(candidate);
     };
 
     const closeCleanupDetail = () => {
-        setSelectedDetailPID(null);
+        logRequest.current++;
+        setSelectedDetail(null);
         setOperationLogs([]);
         setLogsErrorMessage('');
     };
@@ -166,15 +173,15 @@ function CleanupPage({page, t}: CleanupPageProps) {
             return;
         }
 
-        setSelectedPIDs((currentSelectedPIDs) => {
-            const nextSelectedPIDs = new Set(currentSelectedPIDs);
-            if (nextSelectedPIDs.has(candidateIdentity(candidate))) {
-                nextSelectedPIDs.delete(candidateIdentity(candidate));
+        setSelectedIdentities((currentSelectedIdentities) => {
+            const nextSelectedIdentities = new Set(currentSelectedIdentities);
+            if (nextSelectedIdentities.has(processIdentity(candidate))) {
+                nextSelectedIdentities.delete(processIdentity(candidate));
             } else {
-                nextSelectedPIDs.add(candidateIdentity(candidate));
+                nextSelectedIdentities.add(processIdentity(candidate));
             }
 
-            return nextSelectedPIDs;
+            return nextSelectedIdentities;
         });
     };
 
@@ -245,12 +252,12 @@ function CleanupPage({page, t}: CleanupPageProps) {
 
             if (result.code === 'identity_changed') { closeCleanupDetail(); await loadCleanupData(false); }
             if (result.success) {
-                setSelectedPIDs((currentSelectedPIDs) => {
-                    const nextSelectedPIDs = new Set(currentSelectedPIDs);
-                    nextSelectedPIDs.delete(candidateIdentity(target));
-                    return nextSelectedPIDs;
+                setSelectedIdentities((currentSelectedIdentities) => {
+                    const nextSelectedIdentities = new Set(currentSelectedIdentities);
+                    nextSelectedIdentities.delete(processIdentity(target));
+                    return nextSelectedIdentities;
                 });
-                if (selectedDetailPID === target.pid) {
+                if (selectedDetail === processIdentity(target)) {
                     closeCleanupDetail();
                 } else if (selectedCandidate) {
                     await loadRelatedLogs(selectedCandidate);
@@ -294,7 +301,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
         }
 
         setIsConfirmingBatch(false);
-        setSelectedPIDs(new Set());
+        setSelectedIdentities(new Set());
         setOperationStatus(failureCount === candidatesToKill.length ? 'error' : failureCount > 0 || partialCount > 0 ? 'warning' : 'success');
         setOperationMessage((failureCount > 0 && successCount > 0 ? t('operation.partial') + ': ' : '') + `${candidatesToKill.length} ${t('cleanup.operationSummary')} ${successCount} ${t('operation.succeeded')}, ${failureCount} ${t('operation.failed')}.` + (partialCount ? ` ${partialCount} ${t('operation.partial')}.` : '') + (failures.length ? '\n' + failures.join('\n') : ''));
 
@@ -369,7 +376,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                             </thead>
                             <tbody>
                                 {candidates.map((candidate) => {
-                                    const isSelected = selectedDetailPID === candidate.pid;
+                                    const isSelected = selectedDetail === processIdentity(candidate);
 
                                     return (
                                         <tr
@@ -383,7 +390,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                                             <td>
                                                 <input
                                                     aria-label={`${t('cleanup.selectProcess')} ${candidate.name || t('common.unknown')} PID ${candidate.pid}`}
-                                                    checked={selectedPIDs.has(candidateIdentity(candidate))}
+                                                    checked={selectedIdentities.has(processIdentity(candidate))}
                                                     disabled={candidate.isProtected || isKilling}
                                                     type="checkbox"
                                                     onClick={(event) => event.stopPropagation()}
@@ -420,7 +427,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                                                 <span className="reason-cell">{formatCleanupRuleReasons(candidate)}</span>
                                             </td>
                                             <td><div className="candidate-actions">
-                                                <button type="button" className="sort-button" disabled={isKilling} onClick={event => { event.stopPropagation(); setIgnored(current => new Set(current).add(candidateIdentity(candidate))); }}>{t('cleanup.ignore')}</button>
+                                                <button type="button" className="sort-button" disabled={isKilling} onClick={event => { event.stopPropagation(); setIgnored(current => new Set(current).add(processIdentity(candidate))); }}>{t('cleanup.ignore')}</button>
                                                 <button type="button" className="sort-button" disabled={isKilling || !candidate.name} onClick={event => { event.stopPropagation(); void protectCandidate(candidate); }}>{t('cleanup.protect')}</button>
                                             </div></td>
                                         </tr>
@@ -646,8 +653,6 @@ function CleanupPage({page, t}: CleanupPageProps) {
         </section>
     );
 }
-
-function candidateIdentity(candidate: CleanupCandidate): string { return `${candidate.pid}:${candidate.createdAt}`; }
 
 function formatPorts(ports: number[], t: Translator): string {
     if (ports.length === 0) {
