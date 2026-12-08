@@ -37,6 +37,8 @@ export function GetProcessDetail(arg1:number,arg2:number):Promise<detail.Process
 
 export function GetProcessList():Promise<Array<process.Info>>;
 
+export function GetProcessListWithIcons(arg1:Array<string>):Promise<main.ProcessListView>;
+
 export function GetProtectionSettings():Promise<config.ProtectionSettings>;
 
 export function GetRecentOperationLogsForResource(arg1:number,arg2:string,arg3:Array<number>):Promise<Array<config.OperationLog>>;

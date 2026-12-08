@@ -5,7 +5,7 @@ import ScrollableDataTable from '../components/ScrollableDataTable';
 import StatusMessage from '../components/StatusMessage';
 import {ProjectAssignment, ProjectCell, ProjectGroupRow, ProjectToolbar} from '../components/ProjectGrouping';
 import {buildProjectGroups, matchingOwner, ownershipOf, projectRows, projectsChangedEvent, useProjectView} from '../services/projects';
-import {operationText, operationVariant, type OperationVariant} from '../services/operations';
+import {operationLogLabel, operationText, operationVariant, terminationPending, type OperationVariant} from '../services/operations';
 import {useSequentialAutoRefresh} from '../hooks/useSequentialAutoRefresh';
 import {loadRecentOperationLogsForResource} from '../services/logs';
 import {isCommonDevelopmentPort, killProcessByPort, loadPortList} from '../services/ports';
@@ -58,7 +58,7 @@ function PortsPage({page, t}: PortsPageProps) {
         }
     }, [projectView.navigationSequence]);
 
-    const loadPorts = useCallback(async (showLoading = true) => {
+    const loadPorts = useCallback(async (showLoading: boolean, isCurrent: () => boolean) => {
         if (showLoading) {
             setIsLoading(true);
         }
@@ -66,22 +66,22 @@ function PortsPage({page, t}: PortsPageProps) {
 
         try {
             const [primary, related] = await Promise.allSettled([loadPortList(), loadProcessList()]);
+            if (!isCurrent()) return;
             if (primary.status === 'rejected') throw primary.reason;
             setPorts(primary.value);
             if (related.status === 'fulfilled') { setProcesses(related.value); setRelatedUpdated(Date.now()); }
             else setErrorMessage(t('refresh.relatedError') + (relatedUpdated ? ' ' + t('dashboard.lastUpdated') + ': ' + new Date(relatedUpdated).toLocaleTimeString() : ' ' + t('common.unavailable')));
             setLastUpdated(Date.now());
         } catch (error) {
+            if (!isCurrent()) return;
             const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
             setErrorMessage([t('ports.error'), message].filter(Boolean).join(' '));
         } finally {
-            if (showLoading) {
-                setIsLoading(false);
-            }
+            if (isCurrent()) setIsLoading(false);
         }
     }, [t, relatedUpdated]);
 
-    useSequentialAutoRefresh(loadPorts, portRefreshIntervalMs, {refreshEvent: projectsChangedEvent});
+    const refreshPorts = useSequentialAutoRefresh(loadPorts, portRefreshIntervalMs, {refreshEvent: projectsChangedEvent});
 
     const loadRelatedLogs = useCallback(async (port: PortInfo) => {
         const request = ++logRequest.current;
@@ -146,9 +146,10 @@ function PortsPage({page, t}: PortsPageProps) {
             setOperationMessage(operationText(result, t));
             setPortToKill(null);
 
-            if (result.code === 'identity_changed') { closePortDetail(); await loadPorts(false); }
+            if (terminationPending(result)) await refreshPorts();
+            if (result.code === 'identity_changed') { closePortDetail(); await refreshPorts(); }
             if (result.success) {
-                await loadPorts(false);
+                await refreshPorts();
                 if (selectedPort && samePort(selectedPort, portToKill)) {
                     closePortDetail();
                 } else if (selectedPort) {
@@ -626,8 +627,8 @@ function PortRelatedLogs({logs, logsErrorMessage, t}: RelatedLogsProps) {
                         <li key={log.id}>
                             <div className="detail-log-meta">
                                 <span className="mono">{log.action}</span>
-                                <span className={log.result === 'success' ? 'result-badge success' : 'result-badge failure'}>
-                                    {log.result === 'success' ? t('operation.succeeded') : t('operation.failed')}
+                                <span className={'result-badge ' + log.result}>
+                                    {operationLogLabel(log.result, t)}
                                 </span>
                             </div>
                             <p>{log.message || t('common.unavailable')}</p>

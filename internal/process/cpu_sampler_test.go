@@ -56,3 +56,24 @@ func TestNormalizeCPUPercentRejectsInvalidValues(t *testing.T) {
 		t.Fatalf("expected infinity to normalize to 0, got %.1f", percent)
 	}
 }
+
+func TestLatestCPUReadingUsesTheSameProcessAndInterval(t *testing.T) {
+	sampler := newProcessCPUSampler(4)
+	at := time.Unix(100, 0)
+	sampler.Percent(100, 1, 10, at)
+	if _, timestamp := sampler.latest(100, 1); timestamp != 0 {
+		t.Fatal("first observation cannot be shown as an interval measurement")
+	}
+	want := sampler.Percent(100, 1, 12, at.Add(time.Second))
+	percent, stamp := sampler.latest(100, 1)
+	if percent != want || stamp != at.Add(time.Second).UnixMilli() {
+		t.Fatalf("detail reading %v at %v, list %v", percent, stamp, want)
+	}
+	if _, stamp := sampler.latest(100, 2); stamp != 0 {
+		t.Fatal("reused PID inherited the previous process sample")
+	}
+	sampler.Percent(100, 1, 12, at.Add(2*time.Second))
+	if percent, stamp := sampler.latest(100, 1); percent != 0 || stamp == 0 {
+		t.Fatalf("idle sample should be available: %v at %v", percent, stamp)
+	}
+}

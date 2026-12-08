@@ -265,3 +265,39 @@ func TestNetworkViewSummarizesCollapsedGroupsAndSearchesArchivedRows(t *testing.
 		t.Fatalf("expected archived and running rows with their group totals: %+v", group)
 	}
 }
+
+func TestLateStartEnrichesTrafficWithoutMovingItBetweenProcesses(t *testing.T) {
+	m := New()
+	m.processEvent(77, 10, 1000, true, false, "old.exe", "")
+	m.traffic(77, 1100, 11, true, false)
+	m.processEvent(77, 10, 1200, false, false, "", "")
+	m.traffic(77, 1500, 22, true, false)
+	m.traffic(77, 1400, 33, true, false)
+	m.processEvent(77, 30, 1550, false, false, "", "")
+	m.processEvent(77, 10, 1000, true, false, "old.exe", "")
+	if m.current[77].Name != "" {
+		t.Fatal("a late event from the old process claimed the new traffic")
+	}
+	m.processEvent(77, 30, 1300, true, false, "node.exe", "node dev.js")
+	s := m.Snapshot()
+	if len(s.Processes) != 2 || s.UploadBytes != 66 || s.Processes[0].UploadBytes != 11 {
+		t.Fatalf("traffic changed generation or was counted twice: %+v", s)
+	}
+	p := s.Processes[1]
+	if p.CreatedAt != 1300 || p.Name != "node.exe" || p.CommandLine != "node dev.js" || p.ParentPID != 30 || p.UploadBytes != 55 || !p.Exited {
+		t.Fatalf("late metadata wasn't joined to the archived traffic: %+v", p)
+	}
+}
+
+func TestLateStartIsNotOverwrittenByAnEarlierMetadataLookup(t *testing.T) {
+	m := New()
+	m.traffic(77, 1100, 100, true, false)
+	m.resolve(context.Background(), func(_ context.Context, infos []process.Info) ([]process.Info, error) {
+		m.processEvent(77, 3, 1000, true, false, "node.exe", "node dev.js")
+		return infos, nil
+	})
+	row := m.Snapshot().Processes[0]
+	if row.Name != "node.exe" || row.CreatedAt != 1000 || row.CommandLine != "node dev.js" || row.ParentPID != 3 {
+		t.Fatalf("provisional lookup overwrote the confirmed start: %+v", row)
+	}
+}

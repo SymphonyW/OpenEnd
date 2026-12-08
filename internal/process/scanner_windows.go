@@ -95,9 +95,11 @@ func ListWithProtector(ctx context.Context, protector Protector) ([]Info, error)
 		}
 		if cpuTimes, err := process.TimesWithContext(ctx); err == nil && cpuTimes != nil {
 			info.CPUPercent = defaultCPUSampler.Percent(pid, info.CreatedAt, cpuTimes.Total(), time.Now())
+		} else {
+			info.CPUPercent, _ = LatestCPUSample(pid, info.CreatedAt)
 		}
 
-		info.IsProtected = protector.IsProtectedName(info.Name)
+		info.IsProtected = IsCurrentProcess(int(pid)) || protector.IsProtectedName(info.Name)
 		processes = append(processes, info)
 	}
 	defaultCPUSampler.Prune(seenPIDs)

@@ -85,6 +85,9 @@ func killByPIDWithOperations(ctx context.Context, pid int, ops killOperations, p
 		return result
 	}
 
+	if IsCurrentProcess(pid) {
+		return selfProtected(pid)
+	}
 	targetPID := int32(pid)
 	pids, err := ops.pidsWithContext(ctx)
 	if err != nil {

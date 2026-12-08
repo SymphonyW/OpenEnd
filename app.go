@@ -377,7 +377,7 @@ func (a *App) KillProcessByPID(pid int, createdAt int64) processscanner.Operatio
 	}
 
 	result := processscanner.KillConfirmedByPIDWithProtector(ctx, pid, createdAt, rules)
-	if result.Success || result.Code == "identity_changed" {
+	if result.Success || result.Code == "identity_changed" || result.Code == "termination_pending" {
 		a.invalidateProcessAndPortLists()
 	}
 	return a.recordOperationLog(ctx, "kill_process_by_pid", 0, result)
@@ -396,7 +396,7 @@ func (a *App) KillProcessByPort(port int, protocol string, expectedPID int, crea
 	}
 
 	result := portscanner.KillConfirmedProcessByPortWithProtector(ctx, port, protocol, expectedPID, createdAt, rules)
-	if result.Success || result.Code == "identity_changed" {
+	if result.Success || result.Code == "identity_changed" || result.Code == "termination_pending" {
 		a.invalidateProcessAndPortLists()
 	}
 	return a.recordOperationLog(ctx, "kill_process_by_port", port, result)
@@ -531,6 +531,8 @@ func (a *App) recordOperationLog(ctx context.Context, action string, port int, r
 	logResult := "failure"
 	if result.Success {
 		logResult = "success"
+	} else if result.Code == "termination_pending" {
+		logResult = "pending"
 	}
 
 	err = store.AddOperationLog(ctx, config.OperationLogInput{
@@ -554,7 +556,7 @@ func appendOperationLogError(result processscanner.OperationResult, err error) p
 	}
 
 	baseMessage := strings.TrimSpace(result.Message)
-	if result.Success {
+	if result.Success || result.Code == "termination_pending" {
 		result.Partial = true
 	}
 	logMessage := fmt.Sprintf("Operation log write failed: %v", err)

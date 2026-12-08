@@ -55,12 +55,8 @@ func ReadProcessSnapshot(ctx context.Context, pid int32, expectedCreatedAt int64
 	if memory, err := process.MemoryInfoWithContext(ctx); err == nil && memory != nil {
 		snapshot.MemoryBytes = memory.RSS
 	}
-	if cpuPercent, err := process.CPUPercentWithContext(ctx); err == nil && cpuPercent >= 0 {
-		snapshot.CPUPercent = processscanner.NormalizeCPUPercent(cpuPercent)
-	}
-	if protector != nil {
-		snapshot.IsProtected = protector.IsProtectedName(snapshot.ProcessName)
-	}
+	snapshot.CPUPercent, snapshot.CPUSampledAt = processscanner.LatestCPUSample(pid, snapshot.CreatedAt)
+	snapshot.IsProtected = processscanner.IsCurrentProcess(int(pid)) || (protector != nil && protector.IsProtectedName(snapshot.ProcessName))
 
 	if expectedCreatedAt > 0 {
 		current, err := gopsprocess.NewProcessWithContext(ctx, pid)

@@ -1,8 +1,8 @@
-import {createContext, useContext, useEffect, useRef} from 'react';
+import {createContext, useCallback, useContext, useEffect, useRef} from 'react';
 
 export const PageActivityContext = createContext(true);
 
-export type AutoRefreshLoader = (showLoading?: boolean) => Promise<void> | void;
+export type AutoRefreshLoader = (showLoading: boolean, isCurrent: () => boolean) => Promise<void> | void;
 
 interface AutoRefreshOptions {
     refreshEvent?: string;
@@ -14,6 +14,8 @@ export function useSequentialAutoRefresh(loader: AutoRefreshLoader, intervalMs: 
     const active = runInBackground || pageActive;
     const loaderRef = useRef(loader);
     const activeRefreshRef = useRef<Promise<void> | null>(null);
+    const refreshGeneration = useRef(0);
+    const requestRefreshRef = useRef<(() => Promise<void>) | null>(null);
 
     useEffect(() => {
         loaderRef.current = loader;
@@ -56,12 +58,13 @@ export function useSequentialAutoRefresh(loader: AutoRefreshLoader, intervalMs: 
                 return;
             }
 
+            const generation = refreshGeneration.current;
             let finishRefresh!: () => void;
             activeRefreshRef.current = new Promise<void>((resolve) => {
                 finishRefresh = resolve;
             });
             try {
-                await loaderRef.current(showLoading);
+                await loaderRef.current(showLoading, () => generation === refreshGeneration.current);
             } catch (error: unknown) {
                 console.error('Automatic refresh failed:', error);
             } finally {
@@ -83,18 +86,25 @@ export function useSequentialAutoRefresh(loader: AutoRefreshLoader, intervalMs: 
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
         const handleRequestedRefresh = async () => {
-            if (activeRefreshRef.current) await activeRefreshRef.current;
+            const generation = ++refreshGeneration.current;
             clearScheduledRefresh();
-            void runRefresh(false);
+            if (activeRefreshRef.current) await activeRefreshRef.current;
+            if (isDisposed || generation !== refreshGeneration.current) return;
+            clearScheduledRefresh();
+            await runRefresh(false);
         };
+        requestRefreshRef.current = handleRequestedRefresh;
         if (refreshEvent) window.addEventListener(refreshEvent, handleRequestedRefresh);
         void runRefresh(true);
 
         return () => {
             isDisposed = true;
+            requestRefreshRef.current = null;
             clearScheduledRefresh();
             document.removeEventListener('visibilitychange', handleVisibilityChange);
             if (refreshEvent) window.removeEventListener(refreshEvent, handleRequestedRefresh);
         };
     }, [intervalMs, active, refreshEvent, runInBackground]);
+
+    return useCallback(() => requestRefreshRef.current?.() ?? Promise.resolve(), []);
 }

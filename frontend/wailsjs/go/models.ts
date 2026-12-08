@@ -169,6 +169,7 @@ export namespace detail {
 	    commandLine: string;
 	    commandLineError: string;
 	    cpuPercent: number;
+	    cpuSampledAt: number;
 	    memoryBytes: number;
 	    isProtected: boolean;
 	    isDeveloperRelated: boolean;
@@ -192,6 +193,7 @@ export namespace detail {
 	        this.commandLine = source["commandLine"];
 	        this.commandLineError = source["commandLineError"];
 	        this.cpuPercent = source["cpuPercent"];
+	        this.cpuSampledAt = source["cpuSampledAt"];
 	        this.memoryBytes = source["memoryBytes"];
 	        this.isProtected = source["isProtected"];
 	        this.isDeveloperRelated = source["isDeveloperRelated"];
@@ -224,6 +226,94 @@ export namespace detail {
 
 export namespace main {
 	
+	export class ProcessListRow {
+	    parentPID: number;
+	    workingDirectory: string;
+	    workingDirectoryError: string;
+	    projectPath: string;
+	    projectName: string;
+	    projectReason: string;
+	    projectRuleSource: string;
+	    applicationPath: string;
+	    applicationName: string;
+	    applicationIconDataURL: string;
+	    applicationReason: string;
+	    createdAt: number;
+	    pid: number;
+	    name: string;
+	    iconDataURL: string;
+	    path: string;
+	    commandLine: string;
+	    user: string;
+	    cpuPercent: number;
+	    memoryBytes: number;
+	    isProtected: boolean;
+	    iconId?: string;
+	    applicationIconId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProcessListRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.parentPID = source["parentPID"];
+	        this.workingDirectory = source["workingDirectory"];
+	        this.workingDirectoryError = source["workingDirectoryError"];
+	        this.projectPath = source["projectPath"];
+	        this.projectName = source["projectName"];
+	        this.projectReason = source["projectReason"];
+	        this.projectRuleSource = source["projectRuleSource"];
+	        this.applicationPath = source["applicationPath"];
+	        this.applicationName = source["applicationName"];
+	        this.applicationIconDataURL = source["applicationIconDataURL"];
+	        this.applicationReason = source["applicationReason"];
+	        this.createdAt = source["createdAt"];
+	        this.pid = source["pid"];
+	        this.name = source["name"];
+	        this.iconDataURL = source["iconDataURL"];
+	        this.path = source["path"];
+	        this.commandLine = source["commandLine"];
+	        this.user = source["user"];
+	        this.cpuPercent = source["cpuPercent"];
+	        this.memoryBytes = source["memoryBytes"];
+	        this.isProtected = source["isProtected"];
+	        this.iconId = source["iconId"];
+	        this.applicationIconId = source["applicationIconId"];
+	    }
+	}
+	export class ProcessListView {
+	    rows: ProcessListRow[];
+	    icons: Record<string, string>;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProcessListView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rows = this.convertValues(source["rows"], ProcessListRow);
+	        this.icons = source["icons"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class ResourceStatus {
 	    state: string;
 	    updatedAt: number;

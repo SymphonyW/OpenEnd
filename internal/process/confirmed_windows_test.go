@@ -64,3 +64,33 @@ func TestConfirmedKillChild(t *testing.T) {
 		time.Sleep(30 * time.Second)
 	}
 }
+
+func TestConfirmedKillRefusesCurrentProcess(t *testing.T) {
+	ctx := context.Background()
+	result := KillConfirmedByPIDWithProtector(ctx, os.Getpid(), 0, config.DefaultProtectionRules())
+	if result.Success || result.Code != "self_protected" || result.PID != os.Getpid() {
+		t.Fatalf("current process should be protected: %+v", result)
+	}
+}
+
+func TestTerminationOutcomeRequiresConfirmedExit(t *testing.T) {
+	result := OperationResult{PID: 123, ProcessName: "child.exe"}
+	for _, tc := range []struct {
+		state   uint32
+		success bool
+		code    string
+	}{
+		{windows.WAIT_OBJECT_0, true, ""},
+		{uint32(windows.WAIT_TIMEOUT), false, "termination_pending"},
+	} {
+		outcome := terminationOutcome(result, func(_ windows.Handle, wait uint32) (uint32, error) {
+			if wait == 0 {
+				t.Fatal("termination wait must allow time for the process to exit")
+			}
+			return tc.state, nil
+		}, 0)
+		if outcome.Success != tc.success || outcome.Code != tc.code {
+			t.Fatalf("state %d: %+v", tc.state, outcome)
+		}
+	}
+}

@@ -22,6 +22,9 @@ func KillConfirmedByPIDWithProtector(ctx context.Context, pid int, createdAt int
 		result.Message = "Invalid PID."
 		return result
 	}
+	if IsCurrentProcess(pid) {
+		return selfProtected(pid)
+	}
 	if createdAt <= 0 {
 		return IdentityChanged(pid)
 	}
@@ -29,7 +32,7 @@ func KillConfirmedByPIDWithProtector(ctx context.Context, pid int, createdAt int
 		result.Message = err.Error()
 		return result
 	}
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, uint32(pid))
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid))
 	if err != nil {
 		return confirmedFailure(result, err)
 	}
@@ -56,10 +59,28 @@ func KillConfirmedByPIDWithProtector(ctx context.Context, pid int, createdAt int
 		return result
 	}
 	if err := windows.TerminateProcess(handle, 1); err != nil {
+		if state, waitErr := windows.WaitForSingleObject(handle, 0); waitErr == nil && state == windows.WAIT_OBJECT_0 {
+			return IdentityChanged(pid)
+		}
 		return confirmedFailure(result, err)
 	}
+	return terminationOutcome(result, windows.WaitForSingleObject, handle)
+}
+
+const processExitWaitMillis = 750
+
+func terminationOutcome(result OperationResult, wait func(windows.Handle, uint32) (uint32, error), handle windows.Handle) OperationResult {
+	state, err := wait(handle, processExitWaitMillis)
+	if err != nil || state != windows.WAIT_OBJECT_0 {
+		result.Code = "termination_pending"
+		result.Message = fmt.Sprintf("Windows accepted the request to end %s (PID %d); exit has not been confirmed.", result.ProcessName, result.PID)
+		if err != nil {
+			result.Message += " " + err.Error()
+		}
+		return result
+	}
 	result.Success = true
-	result.Message = fmt.Sprintf("Process %s (PID %d) ended.", result.ProcessName, pid)
+	result.Message = fmt.Sprintf("Process %s (PID %d) ended.", result.ProcessName, result.PID)
 	return result
 }
 

@@ -40,6 +40,7 @@ type ProcessSnapshot struct {
 	CommandLine         string
 	CommandLineError    string
 	CPUPercent          float64
+	CPUSampledAt        int64
 	MemoryBytes         uint64
 	IsProtected         bool
 }
@@ -62,6 +63,7 @@ type ProcessDetail struct {
 	CommandLine         string                `json:"commandLine"`
 	CommandLineError    string                `json:"commandLineError"`
 	CPUPercent          float64               `json:"cpuPercent"`
+	CPUSampledAt        int64                 `json:"cpuSampledAt"`
 	MemoryBytes         uint64                `json:"memoryBytes"`
 	IsProtected         bool                  `json:"isProtected"`
 	IsDeveloperRelated  bool                  `json:"isDeveloperRelated"`
@@ -86,6 +88,7 @@ func BuildProcessDetail(snapshot ProcessSnapshot, ports []portscanner.Info, logs
 		CommandLine:         strings.TrimSpace(snapshot.CommandLine),
 		CommandLineError:    strings.TrimSpace(snapshot.CommandLineError),
 		CPUPercent:          snapshot.CPUPercent,
+		CPUSampledAt:        snapshot.CPUSampledAt,
 		MemoryBytes:         snapshot.MemoryBytes,
 		IsProtected:         snapshot.IsProtected,
 		IsDeveloperRelated:  IsDeveloperRelated(snapshot),

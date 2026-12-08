@@ -43,7 +43,7 @@ vi.mock('../wailsjs/go/main/App', () => ({
     GetOperationLogs: () => getOperationLogsMock(),
     GetPortList: () => getPortListMock(),
     GetProcessDetail: (pid: number, createdAt: number) => getProcessDetailMock(pid, createdAt),
-    GetProcessList: () => getProcessListMock(),
+    GetProcessListWithIcons: async () => ({rows: await getProcessListMock(), icons: {}}),
     GetProtectionSettings: () => getProtectionSettingsMock(),
     GetRecentOperationLogsForResource: (pid: number, processName: string, ports: number[]) => getRecentOperationLogsForResourceMock(pid, processName, ports),
     GetSystemResourceInfo: () => getSystemResourceInfoMock(),
@@ -265,6 +265,7 @@ const nodeProcessDetail = {
     commandLine: 'node server.js',
     commandLineError: '',
     cpuPercent: 12.3,
+    cpuSampledAt: 1000,
     memoryBytes: 512 * 1024 * 1024,
     isProtected: false,
     isDeveloperRelated: true,
@@ -922,6 +923,68 @@ describe('App layout navigation', () => {
 
         expect(screen.queryByRole('complementary', {name: 'Process detail'})).not.toBeInTheDocument();
         expect(screen.getByLabelText('Process name')).toHaveValue('node');
+    });
+
+
+    it('serializes the refresh after ending a process and ignores the pending result', async () => {
+        vi.useFakeTimers();
+        let resolveOld!: (rows: typeof processRows) => void;
+        let resolveCurrent!: (rows: typeof processRows) => void;
+        getProcessListMock.mockResolvedValueOnce(processRows)
+            .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+            .mockImplementationOnce(() => new Promise(resolve => { resolveCurrent = resolve; }));
+        render(<App/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Processes'}));
+        await act(async () => {});
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+        expect(getProcessListMock).toHaveBeenCalledTimes(2);
+
+        fireEvent.mouseDown(screen.getByText('node.exe').closest('tr')!, {button: 2});
+        fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', {name: 'End Process'}));
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: 'Confirm End Process'}));
+        await act(async () => {});
+        expect(getProcessListMock).toHaveBeenCalledTimes(2);
+
+        const oldOnly = {...processRows[0], pid: 9010, name: 'stale-only.exe'};
+        await act(async () => resolveOld([...processRows, oldOnly]));
+        expect(getProcessListMock).toHaveBeenCalledTimes(3);
+        expect(screen.queryByText(oldOnly.name)).not.toBeInTheDocument();
+        await act(async () => resolveCurrent(processRows.filter(row => row.pid !== 100)));
+        expect(screen.queryByText('node.exe')).not.toBeInTheDocument();
+    });
+
+    it('blocks cleanup confirmation when the port evidence can no longer be refreshed', async () => {
+        vi.useFakeTimers();
+        getProcessListMock.mockResolvedValue(processRows.map(row => row.pid === 100 ? {...row, name: 'worker.exe', path: '', commandLine: ''} : row));
+        getPortListMock.mockResolvedValueOnce(portRows).mockRejectedValue(new Error('IPv6 connection table unavailable'));
+        render(<App/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Cleanup'}));
+        await act(async () => {});
+        fireEvent.click(within(screen.getByText('worker.exe').closest('tr')!).getByRole('checkbox'));
+        const endButton = screen.getByRole('button', {name: 'End selected processes'});
+        fireEvent.click(endButton);
+        const dialog = screen.getByRole('dialog');
+        expect(within(dialog).getByText('worker.exe')).toBeInTheDocument();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+        expect(screen.getByText('Unable to load cleanup candidates.')).toBeInTheDocument();
+        expect(endButton).toBeDisabled();
+        const confirm = within(dialog).getByRole('button', {name: 'Confirm End Selected'});
+        expect(confirm).toBeDisabled();
+        fireEvent.click(confirm);
+        expect(killProcessByPIDMock).not.toHaveBeenCalled();
+    });
+
+    it('displays pending exit as a warning and refreshes the process list', async () => {
+        killProcessByPIDMock.mockResolvedValue({success: false, code: 'termination_pending', message: 'Pending', pid: 100});
+        render(<App/>);
+        fireEvent.click(screen.getByRole('button', {name: 'Processes'}));
+        fireEvent.mouseDown((await screen.findByText('node.exe')).closest('tr')!, {button: 2});
+        fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', {name: 'End Process'}));
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: 'Confirm End Process'}));
+        const pending = await screen.findByText('Windows is ending PID 100. The process may still be exiting.');
+        expect(pending).toHaveClass('warning');
+        await waitFor(() => expect(getProcessListMock).toHaveBeenCalledTimes(2));
     });
 
     it('keeps the selected process detail when a previous request returns late', async () => {

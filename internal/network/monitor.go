@@ -52,10 +52,12 @@ type Snapshot struct {
 
 type entry struct {
 	Row
-	start      int64
-	observedAt int64
-	end        int64
-	previous   Counters
+	start         int64
+	observedAt    int64
+	end           int64
+	previous      Counters
+	awaitingStart bool
+	previousExit  int64
 }
 
 type Monitor struct {
@@ -185,9 +187,6 @@ func (m *Monitor) processEvent(pid, parent int32, at int64, start, rundown bool,
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.current[pid]
-	if e != nil && !rundown && at < e.start {
-		return
-	}
 	if !start {
 		if e != nil && at >= e.start {
 			e.Exited = true
@@ -195,7 +194,14 @@ func (m *Monitor) processEvent(pid, parent int32, at int64, start, rundown bool,
 		}
 		return
 	}
-	if e == nil || (!rundown && (e.start != at || e.Exited)) {
+	// A traffic event can arrive before its process-start event. Once the
+	// earlier timestamp is known, keep the bytes on the same process record.
+	if !rundown && e != nil && e.canAttachStart(at) {
+		e.awaitingStart = false
+		e.start, e.CreatedAt = at, at
+	} else if e != nil && !rundown && at < e.start {
+		return
+	} else if e == nil || (!rundown && (e.start != at || e.Exited)) {
 		if e != nil {
 			e.Exited = true
 			e.end = at
@@ -215,6 +221,10 @@ func (m *Monitor) processEvent(pid, parent int32, at int64, start, rundown bool,
 	}
 }
 
+func (e *entry) canAttachStart(at int64) bool {
+	return e.awaitingStart && at <= e.start && (e.previousExit == 0 || at > e.previousExit)
+}
+
 // Caller holds mu. IDs remain unique even when Windows recycles a PID.
 func (m *Monitor) newEntry(pid int32, at int64) *entry {
 	m.nextID++
@@ -231,6 +241,13 @@ func (m *Monitor) traffic(pid int32, at int64, bytes uint32, upload, local bool)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.current[pid]
+	if e != nil && at < e.start && e.canAttachStart(at) {
+		// Track the earliest known packet for that provisional record.
+		if e.CreatedAt == e.observedAt {
+			e.CreatedAt = at
+		}
+		e.start, e.observedAt = at, at
+	}
 	if e != nil && ((e.start > 0 && at < e.start) || (e.end > 0 && at > e.end)) {
 		e = nil
 		for i := len(m.entries) - 1; i >= 0; i-- {
@@ -245,6 +262,10 @@ func (m *Monitor) traffic(pid int32, at int64, bytes uint32, upload, local bool)
 		// Do not attach unverified/late events to another generation of the PID.
 		previous := m.current[pid]
 		e = m.newEntry(pid, at)
+		e.awaitingStart = true
+		if previous != nil && previous.end < at {
+			e.previousExit = previous.end
+		}
 		if previous != nil && at < previous.start {
 			e.Exited = true
 			e.end = at
@@ -353,7 +374,12 @@ func (m *Monitor) resolve(ctx context.Context, resolve func(context.Context, []p
 	}
 	m.mu.Lock()
 	infos := make([]process.Info, 0, len(m.current))
-	ids := make(map[int32]uint64, len(m.current))
+	type lookupVersion struct {
+		id            uint64
+		start         int64
+		awaitingStart bool
+	}
+	versions := make(map[int32]lookupVersion, len(m.current))
 	wanted := make(map[int32]bool)
 	var include func(int32)
 	include = func(pid int32) {
@@ -370,7 +396,7 @@ func (m *Monitor) resolve(ctx context.Context, resolve func(context.Context, []p
 			info.CreatedAt = e.observedAt
 		}
 		infos = append(infos, info)
-		ids[pid] = e.ID
+		versions[pid] = lookupVersion{e.ID, e.start, e.awaitingStart}
 		include(e.ParentPID)
 	}
 	for pid, e := range m.current {
@@ -392,7 +418,7 @@ func (m *Monitor) resolve(ctx context.Context, resolve func(context.Context, []p
 	m.snapshot.AttributionError = ""
 	for _, info := range resolved {
 		e := m.current[info.PID]
-		if e == nil || e.ID != ids[info.PID] {
+		if e == nil || versions[info.PID] != (lookupVersion{e.ID, e.start, e.awaitingStart}) {
 			continue
 		}
 		// Keep an exited process's confirmed ownership even if its directory

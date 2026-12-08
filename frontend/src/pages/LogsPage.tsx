@@ -1,3 +1,4 @@
+import {operationLogLabel} from '../services/operations';
 import {useCallback, useState} from 'react';
 import ScrollableDataTable from '../components/ScrollableDataTable';
 import StatusMessage from '../components/StatusMessage';
@@ -81,8 +82,8 @@ function LogsPage({page, t}: LogsPageProps) {
                                     <td>{log.processName || t('common.unavailable')}</td>
                                     <td className="mono">{log.port || t('common.notApplicable')}</td>
                                     <td>
-                                        <span className={log.result === 'success' ? 'result-badge success' : 'result-badge failure'}>
-                                            {log.result === 'success' ? t('operation.succeeded') : t('operation.failed')}
+                                        <span className={'result-badge ' + log.result}>
+                                            {operationLogLabel(log.result, t)}
                                         </span>
                                     </td>
                                     <td className="muted-cell">{log.message || t('common.unavailable')}</td>

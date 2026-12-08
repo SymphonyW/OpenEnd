@@ -29,6 +29,9 @@ func TestListReturnsCurrentProcessWithCoreFields(t *testing.T) {
 	if current == nil {
 		t.Fatalf("expected current process pid %d in process list", currentPID)
 	}
+	if !current.IsProtected {
+		t.Fatal("the current process must appear as protected")
+	}
 	if current.Name == "" {
 		t.Fatalf("expected current process name")
 	}

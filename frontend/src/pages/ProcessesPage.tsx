@@ -5,7 +5,7 @@ import ScrollableDataTable from '../components/ScrollableDataTable';
 import StatusMessage from '../components/StatusMessage';
 import {ProjectAssignment, ProjectCell, ProjectGroupRow, ProjectToolbar} from '../components/ProjectGrouping';
 import {buildProjectGroups, ownershipOf, projectRows, projectsChangedEvent, useProjectView} from '../services/projects';
-import {operationText, operationVariant, type OperationVariant} from '../services/operations';
+import {operationLogLabel, operationText, operationVariant, terminationPending, type OperationVariant} from '../services/operations';
 import {useSequentialAutoRefresh} from '../hooks/useSequentialAutoRefresh';
 import {formatMemorySize, formatPercent, isHighMemoryUsage} from '../services/systemResources';
 import {isCommonDevelopmentPort, loadPortList} from '../services/ports';
@@ -63,7 +63,7 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
         if (projectView.navigationSequence > 0) { setNameSearch(''); setPidSearch(''); }
     }, [projectView.navigationSequence]);
 
-    const loadProcesses = useCallback(async (showLoading = true) => {
+    const loadProcesses = useCallback(async (showLoading: boolean, isCurrent: () => boolean) => {
         if (showLoading) {
             setIsLoading(true);
         }
@@ -71,21 +71,21 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
 
         try {
             const [primary, related] = await Promise.allSettled([loadProcessList(), loadPortList()]);
+            if (!isCurrent()) return;
             if (primary.status === 'rejected') throw primary.reason;
             setProcesses(primary.value);
             if (related.status === 'fulfilled') { setProcessPorts(related.value); setRelatedUpdated(Date.now()); }
             else setErrorMessage(t('refresh.relatedError') + (relatedUpdated ? ' ' + t('dashboard.lastUpdated') + ': ' + new Date(relatedUpdated).toLocaleTimeString() : ' ' + t('common.unavailable')));
             setLastUpdated(Date.now());
         } catch {
+            if (!isCurrent()) return;
             setErrorMessage(t('processes.error'));
         } finally {
-            if (showLoading) {
-                setIsLoading(false);
-            }
+            if (isCurrent()) setIsLoading(false);
         }
     }, [t, relatedUpdated]);
 
-    useSequentialAutoRefresh(loadProcesses, processRefreshIntervalMs, {refreshEvent: projectsChangedEvent});
+    const refreshProcesses = useSequentialAutoRefresh(loadProcesses, processRefreshIntervalMs, {refreshEvent: projectsChangedEvent});
 
     const loadDetail = useCallback(async (process: ProcessInfo) => {
         const request = ++detailRequest.current;
@@ -230,9 +230,10 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
             setOperationMessage(operationText(result, t));
             setProcessToKill(null);
 
-            if (result.code === 'identity_changed') { await loadProcesses(false); closeProcessDetail(); }
+            if (terminationPending(result)) await refreshProcesses();
+            if (result.code === 'identity_changed') { await refreshProcesses(); closeProcessDetail(); }
             if (result.success) {
-                await loadProcesses(false);
+                await refreshProcesses();
                 if (selectedDetail === processIdentity(target)) {
                     closeProcessDetail();
                 }
@@ -469,7 +470,9 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
                                     </div>
                                     <div>
                                         <dt>{t('field.cpu')}</dt>
-                                        <dd className="mono">{formatPercent(processDetail.cpuPercent)}</dd>
+                                        <dd className="mono">{processDetail.cpuSampledAt > 0
+                                            ? <>{formatPercent(processDetail.cpuPercent)} <time className="muted-cell" dateTime={new Date(processDetail.cpuSampledAt).toISOString()}>{new Date(processDetail.cpuSampledAt).toLocaleTimeString()}</time></>
+                                            : t('common.unavailable')}</dd>
                                     </div>
                                     <div>
                                         <dt>{t('field.memory')}</dt>
@@ -526,8 +529,8 @@ function ProcessesPage({page, t}: ProcessesPageProps) {
                                                 <li key={log.id}>
                                                     <div className="detail-log-meta">
                                                         <span className="mono">{log.action}</span>
-                                                        <span className={log.result === 'success' ? 'result-badge success' : 'result-badge failure'}>
-                                                            {log.result === 'success' ? t('operation.succeeded') : t('operation.failed')}
+                                                        <span className={'result-badge ' + log.result}>
+                                                            {operationLogLabel(log.result, t)}
                                                         </span>
                                                     </div>
                                                     <p>{log.message || t('common.unavailable')}</p>

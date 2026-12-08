@@ -87,17 +87,18 @@ func appendConnections(ports []Info, connections []gopsnet.ConnectionStat, proto
 		}
 
 		info := Info{
-			Port:     int(connection.Laddr.Port),
-			Protocol: protocol,
-			Status:   normalizeStatus(protocol, connection.Status),
-			PID:      connection.Pid,
+			Port:        int(connection.Laddr.Port),
+			Protocol:    protocol,
+			Status:      normalizeStatus(protocol, connection.Status),
+			PID:         connection.Pid,
+			IsProtected: processscanner.IsCurrentProcess(int(connection.Pid)),
 		}
 
 		if process, ok := processes[connection.Pid]; ok {
 			info.CreatedAt = process.createdAt
 			info.ProcessName = process.name
 			info.ProcessPath = process.path
-			info.IsProtected = process.isProtected
+			info.IsProtected = info.IsProtected || process.isProtected
 		}
 
 		key := fmt.Sprintf("%s:%d:%d:%s", info.Protocol, info.Port, info.PID, info.Status)

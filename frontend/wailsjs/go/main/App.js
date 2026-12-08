@@ -62,6 +62,10 @@ export function GetProcessList() {
   return window['go']['main']['App']['GetProcessList']();
 }
 
+export function GetProcessListWithIcons(arg1) {
+  return window['go']['main']['App']['GetProcessListWithIcons'](arg1);
+}
+
 export function GetProtectionSettings() {
   return window['go']['main']['App']['GetProtectionSettings']();
 }

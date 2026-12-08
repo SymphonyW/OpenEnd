@@ -40,6 +40,7 @@ export interface ProcessDetail {
     commandLine: string;
     commandLineError: string;
     cpuPercent: number;
+    cpuSampledAt: number;
     memoryBytes: number;
     isProtected: boolean;
     isDeveloperRelated: boolean;

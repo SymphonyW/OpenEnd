@@ -2,6 +2,8 @@ package process
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 
 	"openend/internal/config"
 )
@@ -19,4 +21,12 @@ func IsProtectedName(name string) bool {
 	}
 
 	return rules.IsProtectedName(name)
+}
+
+func IsCurrentProcess(pid int) bool {
+	return pid == os.Getpid()
+}
+
+func selfProtected(pid int) OperationResult {
+	return OperationResult{PID: pid, ProcessName: filepath.Base(os.Args[0]), Code: "self_protected", Message: "OpenEnd cannot be ended from its own process manager. Use the tray menu to quit."}
 }

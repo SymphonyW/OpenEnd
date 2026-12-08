@@ -4,7 +4,7 @@ import ProcessNameCell from '../components/ProcessNameCell';
 import ScrollableDataTable from '../components/ScrollableDataTable';
 import StatusMessage from '../components/StatusMessage';
 import RefreshControls from '../components/RefreshControls';
-import {operationText, operationVariant, type OperationVariant} from '../services/operations';
+import {operationLogLabel, operationText, operationVariant, terminationPending, type OperationVariant} from '../services/operations';
 import {useSequentialAutoRefresh} from '../hooks/useSequentialAutoRefresh';
 import {buildCleanupCandidates, formatCleanupRuleNames, formatCleanupRuleReasons} from '../services/cleanup';
 import {loadRecentOperationLogsForResource} from '../services/logs';
@@ -36,6 +36,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
     const [batchCandidates, setBatchCandidates] = useState<CleanupCandidate[]>([]);
     const [isLoading, setIsLoading] = useState(false);
     const [isKilling, setIsKilling] = useState(false);
+    const [candidatesFresh, setCandidatesFresh] = useState(false);
     const [lastUpdated, setLastUpdated] = useState<number>();
     const [errorMessage, setErrorMessage] = useState('');
     const [operationStatus, setOperationStatus] = useState<OperationVariant>('success');
@@ -47,7 +48,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
     const [operationLogs, setOperationLogs] = useState<OperationLog[]>([]);
     const [logsErrorMessage, setLogsErrorMessage] = useState('');
 
-    const loadCleanupData = useCallback(async (showLoading = true) => {
+    const loadCleanupData = useCallback(async (showLoading: boolean, isCurrent: () => boolean) => {
         if (showLoading) {
             setIsLoading(true);
         }
@@ -59,20 +60,22 @@ function CleanupPage({page, t}: CleanupPageProps) {
                 loadPortList(),
                 loadCleanupRules(),
             ]);
+            if (!isCurrent()) return;
             setProcesses(nextProcesses);
             setPorts(nextPorts);
             setCleanupRules(nextCleanupRules);
+            setCandidatesFresh(true);
             setLastUpdated(Date.now());
         } catch {
+            if (!isCurrent()) return;
+            setCandidatesFresh(false);
             setErrorMessage(t('cleanup.error'));
         } finally {
-            if (showLoading) {
-                setIsLoading(false);
-            }
+            if (isCurrent()) setIsLoading(false);
         }
     }, [t]);
 
-    useSequentialAutoRefresh(loadCleanupData, cleanupRefreshIntervalMs);
+    const refreshCleanup = useSequentialAutoRefresh(loadCleanupData, cleanupRefreshIntervalMs);
 
     const candidates = useMemo(() => {
         return buildCleanupCandidates(processes, ports, cleanupRules).filter(candidate => !ignored.has(processIdentity(candidate)));
@@ -185,10 +188,16 @@ function CleanupPage({page, t}: CleanupPageProps) {
         });
     };
 
+    const canConfirm = (target: CleanupCandidate) => {
+        if (!candidatesFresh) return false;
+        const current = candidates.find(candidate => sameProcess(candidate, target));
+        return !!current && JSON.stringify(current.matchedRules) === JSON.stringify(target.matchedRules);
+    };
+    const canConfirmSingle = candidateToKill !== null && canConfirm(candidateToKill);
+    const canConfirmBatch = batchCandidates.length > 0 && batchCandidates.every(canConfirm);
+
     const openSingleKillConfirmation = (candidate: CleanupCandidate) => {
-        if (candidate.isProtected) {
-            return;
-        }
+        if (!canConfirm(candidate)) return;
 
         setOperationMessage('');
         setCandidateToKill(candidate);
@@ -211,7 +220,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
 
     const openBatchConfirmation = () => {
         setOperationMessage('');
-        if (selectedCandidates.length > 0) {
+        if (candidatesFresh && selectedCandidates.length > 0) {
             setBatchCandidates([...selectedCandidates]);
             setIsConfirmingBatch(true);
         }
@@ -229,14 +238,14 @@ function CleanupPage({page, t}: CleanupPageProps) {
             await addCustomProtectedProcessName(candidate.name);
             setProcesses(current => current.map(process => process.name.toLowerCase() === candidate.name.toLowerCase() ? {...process, isProtected: true} : process));
             setOperationStatus('success'); setOperationMessage(t('cleanup.protected'));
-            await loadCleanupData(false);
+            await refreshCleanup();
         } catch (error) {
             setOperationStatus('error'); setOperationMessage(String(error));
         } finally { setIsKilling(false); }
     };
 
     const confirmSingleKill = async () => {
-        if (!candidateToKill) {
+        if (!candidateToKill || !canConfirmSingle) {
             return;
         }
 
@@ -250,7 +259,8 @@ function CleanupPage({page, t}: CleanupPageProps) {
             setOperationMessage(operationText(result, t));
             setCandidateToKill(null);
 
-            if (result.code === 'identity_changed') { closeCleanupDetail(); await loadCleanupData(false); }
+            if (terminationPending(result)) await refreshCleanup();
+            if (result.code === 'identity_changed') { closeCleanupDetail(); await refreshCleanup(); }
             if (result.success) {
                 setSelectedIdentities((currentSelectedIdentities) => {
                     const nextSelectedIdentities = new Set(currentSelectedIdentities);
@@ -262,7 +272,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                 } else if (selectedCandidate) {
                     await loadRelatedLogs(selectedCandidate);
                 }
-                await loadCleanupData(false);
+                await refreshCleanup();
             }
         } catch {
             setOperationStatus('error');
@@ -273,7 +283,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
     };
 
     const confirmBatchKill = async () => {
-        if (batchCandidates.length === 0) { return; }
+        if (!canConfirmBatch) return;
 
         const candidatesToKill = batchCandidates;
         setIsKilling(true);
@@ -282,6 +292,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
         let successCount = 0;
         let failureCount = 0;
         let partialCount = 0;
+        let pendingCount = 0;
         const failures: string[] = [];
 
         for (const candidate of candidatesToKill) {
@@ -290,6 +301,9 @@ function CleanupPage({page, t}: CleanupPageProps) {
                 if (result.success) {
                     successCount += 1;
                     if (result.partial) { partialCount++; failures.push(`${candidate.name} (PID ${candidate.pid}): ${operationText(result, t)}`); }
+                } else if (terminationPending(result)) {
+                    pendingCount++;
+                    failures.push(operationText(result, t));
                 } else {
                     failureCount += 1;
                     failures.push(`${candidate.name} (PID ${candidate.pid}): ${operationText(result, t)}`);
@@ -302,11 +316,11 @@ function CleanupPage({page, t}: CleanupPageProps) {
 
         setIsConfirmingBatch(false);
         setSelectedIdentities(new Set());
-        setOperationStatus(failureCount === candidatesToKill.length ? 'error' : failureCount > 0 || partialCount > 0 ? 'warning' : 'success');
-        setOperationMessage((failureCount > 0 && successCount > 0 ? t('operation.partial') + ': ' : '') + `${candidatesToKill.length} ${t('cleanup.operationSummary')} ${successCount} ${t('operation.succeeded')}, ${failureCount} ${t('operation.failed')}.` + (partialCount ? ` ${partialCount} ${t('operation.partial')}.` : '') + (failures.length ? '\n' + failures.join('\n') : ''));
+        setOperationStatus(failureCount === candidatesToKill.length ? 'error' : failureCount > 0 || partialCount > 0 || pendingCount > 0 ? 'warning' : 'success');
+        setOperationMessage((failureCount > 0 && successCount > 0 ? t('operation.partial') + ': ' : '') + `${candidatesToKill.length} ${t('cleanup.operationSummary')} ${successCount} ${t('operation.succeeded')}, ${failureCount} ${t('operation.failed')}.` + (pendingCount ? ' ' + pendingCount + ' ' + t('operation.pending') + '.' : '') + (partialCount ? ` ${partialCount} ${t('operation.partial')}.` : '') + (failures.length ? '\n' + failures.join('\n') : ''));
 
         try {
-            await loadCleanupData(false);
+            await refreshCleanup();
             if (selectedCandidate) {
                 await loadRelatedLogs(selectedCandidate);
             }
@@ -337,7 +351,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                     className="danger-button"
                     type="button"
                     onClick={openBatchConfirmation}
-                    disabled={selectedCandidates.length === 0 || isKilling}
+                    disabled={!candidatesFresh || selectedCandidates.length === 0 || isKilling}
                 >
                     {t('terminate.selected')}
                 </button>
@@ -452,7 +466,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                                 <button
                                     className="danger-button"
                                     type="button"
-                                    disabled={selectedCandidate.isProtected || isKilling}
+                                    disabled={!candidatesFresh || selectedCandidate.isProtected || isKilling}
                                     onClick={() => openSingleKillConfirmation(selectedCandidate)}
                                 >
                                     {t('terminate.process')}
@@ -576,6 +590,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                                 <dd className="mono">{formatMemorySize(candidateToKill.memoryBytes)}</dd>
                             </div>
                         </dl>
+                        {!canConfirmSingle && !isKilling && <StatusMessage variant="warning">{t('cleanup.reviewAgain')}</StatusMessage>}
                         <div className="dialog-actions">
                             <button
                                 className="sort-button"
@@ -589,7 +604,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                                 className="danger-button"
                                 type="button"
                                 onClick={confirmSingleKill}
-                                disabled={isKilling}
+                                disabled={isKilling || !canConfirmSingle}
                             >
                                 {t('dialog.action.confirmEndProcess')}
                             </button>
@@ -629,6 +644,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                                 </div>
                             ))}
                         </dl>
+                        {!canConfirmBatch && !isKilling && <StatusMessage variant="warning">{t('cleanup.reviewAgain')}</StatusMessage>}
                         <div className="dialog-actions">
                             <button
                                 className="sort-button"
@@ -642,7 +658,7 @@ function CleanupPage({page, t}: CleanupPageProps) {
                                 className="danger-button"
                                 type="button"
                                 onClick={confirmBatchKill}
-                                disabled={isKilling}
+                                disabled={isKilling || !canConfirmBatch}
                             >
                                 {t('dialog.action.confirmEndSelected')}
                             </button>
@@ -728,8 +744,8 @@ function CleanupRelatedLogs({logs, logsErrorMessage, t}: RelatedLogsProps) {
                         <li key={log.id}>
                             <div className="detail-log-meta">
                                 <span className="mono">{log.action}</span>
-                                <span className={log.result === 'success' ? 'result-badge success' : 'result-badge failure'}>
-                                    {log.result === 'success' ? t('operation.succeeded') : t('operation.failed')}
+                                <span className={'result-badge ' + log.result}>
+                                    {operationLogLabel(log.result, t)}
                                 </span>
                             </div>
                             <p>{log.message || t('common.unavailable')}</p>

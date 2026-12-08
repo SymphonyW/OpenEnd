@@ -38,7 +38,7 @@ describe('useSequentialAutoRefresh', () => {
         const loader = vi.fn().mockResolvedValue(undefined);
         renderHook(() => useSequentialAutoRefresh(loader, 5000));
         await act(async () => {});
-        expect(loader).toHaveBeenCalledWith(true);
+        expect(loader).toHaveBeenCalledWith(true, expect.any(Function));
         expect(vi.getTimerCount()).toBe(1);
 
         await setVisibility('hidden');
@@ -48,7 +48,7 @@ describe('useSequentialAutoRefresh', () => {
 
         await setVisibility('visible');
         expect(loader).toHaveBeenCalledTimes(2);
-        expect(loader).toHaveBeenLastCalledWith(false);
+        expect(loader).toHaveBeenLastCalledWith(false, expect.any(Function));
         expect(vi.getTimerCount()).toBe(1);
     });
 
@@ -176,7 +176,7 @@ describe('useSequentialAutoRefresh', () => {
 
         await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
         expect(firstLoader).toHaveBeenCalledTimes(1);
-        expect(nextLoader).toHaveBeenCalledWith(false);
+        expect(nextLoader).toHaveBeenCalledWith(false, expect.any(Function));
     });
 
     it('does not schedule more work after unmounting during a request', async () => {
@@ -208,7 +208,7 @@ describe('useSequentialAutoRefresh', () => {
         expect(loader).toHaveBeenCalledTimes(1);
         await act(async () => { pending.resolve(); });
         expect(loader).toHaveBeenCalledTimes(2);
-        expect(loader).toHaveBeenLastCalledWith(false);
+        expect(loader).toHaveBeenLastCalledWith(false, expect.any(Function));
         expect(vi.getTimerCount()).toBe(1);
     });
 
